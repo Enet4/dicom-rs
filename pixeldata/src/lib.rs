@@ -3228,6 +3228,42 @@ mod tests {
         );
     }
 
+    /// Decoding a whole single-frame image whose encapsulated frame
+    /// is split across several fragments should succeed,
+    /// and yield the same bytes as decoding that frame on its own
+    /// (checked with the native JPEG decoder, not with GDCM)
+    #[cfg(all(feature = "jpeg", not(feature = "gdcm")))]
+    #[test]
+    fn test_multi_fragment_frame_decode_matches_frame_decode() {
+        let path = dicom_test_files::path("WG04/JPLL/MG1_JPLL").unwrap();
+        let obj = dicom_object::open_file(&path).unwrap();
+
+        // premise: one frame, split across more than one fragment
+        assert_eq!(attribute::number_of_frames(&obj).unwrap(), 1);
+        let fragments = obj
+            .element(dicom_dictionary_std::tags::PIXEL_DATA)
+            .unwrap()
+            .value()
+            .fragments()
+            .expect("pixel data should be encapsulated");
+        assert!(
+            fragments.len() > 1,
+            "test file should split its frame across several fragments, got {}",
+            fragments.len()
+        );
+
+        let whole = obj.decode_pixel_data().unwrap();
+        let frame0 = obj.decode_pixel_data_frame(0).unwrap();
+
+        // 4664 rows x 3064 columns x 2 bytes per sample
+        assert_eq!(whole.data().len(), 4664 * 3064 * 2);
+        // plain `assert!` to avoid dumping ~28 MB of bytes on failure
+        assert!(
+            whole.data() == frame0.data(),
+            "whole-image decode differs from frame 0 decode"
+        );
+    }
+
     #[cfg(feature = "image")]
     #[test]
     fn test_interleave() {

@@ -46,18 +46,20 @@ impl PixelDataReader for JpegAdapter {
         // `stride` it the total number of bytes for each sample plane
         let stride: usize = bytes_per_sample as usize * cols as usize * rows as usize;
         let base_offset = dst.len();
-        // !!! using an approximation of encapsulated size
-        // so we do not need to go through every frame
-        let encapsulated_size = src.fragment(0).unwrap_or_default().len() * nr_frames;
-        guarded_resize(
-            dst,
-            samples_per_pixel as usize * stride * nr_frames,
-            encapsulated_size * nr_frames,
-        )?;
 
         let raw = src
             .raw_pixel_data()
             .whatever_context("Expected to have raw pixel data available")?;
+
+        // the real encapsulated size, covering all frames:
+        // a frame may span several fragments,
+        // so the first fragment alone does not tell the size
+        let encapsulated_size: usize = raw.fragments.iter().map(|f| f.len()).sum();
+        guarded_resize(
+            dst,
+            samples_per_pixel as usize * stride * nr_frames,
+            encapsulated_size,
+        )?;
 
         // Some embedded JPEGs might span multiple fragments.
         // Hence we collect all fragments into single vector
