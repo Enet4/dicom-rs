@@ -178,7 +178,9 @@ where
 {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let total_len = (self.max_pdu_length + PDU_HEADER_SIZE) as usize;
-        if self.buffer.len() + buf.len() <= total_len {
+        // strictly less: a buffer filled to the brim must be dispatched right away,
+        // otherwise the next call would have no room left and report 0 bytes written
+        if self.buffer.len() + buf.len() < total_len {
             // accumulate into buffer, do nothing
             self.buffer.extend(buf);
             Ok(buf.len())
@@ -535,7 +537,8 @@ pub mod non_blocking {
                 WriteState::Ready => {
                     // If we're in ready state, we can prepare another PDU
                     let total_len = (self.max_pdu_length + PDU_HEADER_SIZE) as usize;
-                    if self.buffer.len() + buf.len() <= total_len {
+                    // strictly less, see `PDataWriter::write`
+                    if self.buffer.len() + buf.len() < total_len {
                         // Still have space in `self.buffer`, accumulate into buffer
                         self.buffer.extend(buf);
                         Poll::Ready(Ok(buf.len()))
@@ -836,6 +839,61 @@ mod tests {
         }
 
         assert_eq!(cursor.len(), 0);
+    }
+
+    fn exact_fill_data() -> (Vec<u8>, Vec<u8>) {
+        let fill = (MINIMUM_PDU_SIZE - PDV_HEADER_SIZE) as usize;
+        let first: Vec<u8> = (0..fill).map(|x| x as u8).collect();
+        let second: Vec<u8> = (0..100).map(|x| (x + 7) as u8).collect();
+        (first, second)
+    }
+
+    fn collect_pdata(mut cursor: &[u8]) -> Vec<u8> {
+        let mut all_data = Vec::new();
+        while !cursor.is_empty() {
+            match read_pdu(&mut cursor, MINIMUM_PDU_SIZE, true).unwrap() {
+                Some(Pdu::PData { data }) => {
+                    for value in data {
+                        all_data.extend(value.data);
+                    }
+                }
+                pdu => panic!("Expected PData, got {:?}", pdu),
+            }
+        }
+        all_data
+    }
+
+    /// A write that fills the PDU exactly must not make the next write report 0 bytes.
+    #[test]
+    fn test_write_pdata_filling_pdu_exactly() {
+        let (first, second) = exact_fill_data();
+
+        let mut buf = Vec::new();
+        {
+            let mut writer = PDataWriter::new(&mut buf, 1, MINIMUM_PDU_SIZE);
+            writer.write_all(&first).unwrap();
+            writer.write_all(&second).unwrap();
+            writer.finish().unwrap();
+        }
+
+        assert_eq!(collect_pdata(&buf), [first, second].concat());
+    }
+
+    #[cfg(feature = "async")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_async_write_pdata_filling_pdu_exactly() {
+        let (first, second) = exact_fill_data();
+
+        let mut buf = Vec::new();
+        {
+            let mut writer =
+                crate::association::AsyncPDataWriter::new(&mut buf, 1, MINIMUM_PDU_SIZE);
+            writer.write_all(&first).await.unwrap();
+            writer.write_all(&second).await.unwrap();
+            writer.finish().await.unwrap();
+        }
+
+        assert_eq!(collect_pdata(&buf), [first, second].concat());
     }
 
     #[test]
