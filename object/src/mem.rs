@@ -2413,7 +2413,7 @@ mod tests {
     use super::*;
     use crate::{DicomAttribute as _, open_file};
     use byteordered::Endianness;
-    use dicom_core::chrono::FixedOffset;
+    use dicom_core::jiff::tz::Offset;
     use dicom_core::value::{DicomDate, DicomDateTime, DicomTime};
     use dicom_core::{dicom_value, header::DataElementHeader};
     use dicom_encoding::{
@@ -2680,7 +2680,7 @@ mod tests {
         let dt = DicomDateTime::from_date_and_time_with_time_zone(
             DicomDate::from_ymd(2022, 11, 22).unwrap(),
             DicomTime::from_hms(18, 9, 35).unwrap(),
-            FixedOffset::east_opt(3600).unwrap(),
+            Offset::from_seconds(3600).unwrap(),
         )
         .unwrap();
         let instance_coercion_date_time =

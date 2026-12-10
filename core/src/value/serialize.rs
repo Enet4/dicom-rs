@@ -44,7 +44,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
-    use chrono::FixedOffset;
+    use jiff::tz::Offset;
     use std::str::from_utf8;
 
     #[test]
@@ -89,7 +89,7 @@ mod test {
         assert_eq!(bytes, 21);
 
         let mut data = vec![];
-        let offset = FixedOffset::east_opt(3600).unwrap();
+        let offset = Offset::from_seconds(3600).unwrap();
         let bytes = encode_datetime(
             &mut data,
             DicomDateTime::from_date_and_time_with_time_zone(

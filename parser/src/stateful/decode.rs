@@ -152,8 +152,8 @@ pub trait StatefulDecode {
     /// value. When reading values in text form, a conversion to a more
     /// maleable type is attempted. Namely, numbers in text form (IS, DS) are
     /// converted to the corresponding binary number types, and date/time
-    /// instances are decoded into binary date/time objects of types defined in
-    /// the `chrono` crate. To avoid this conversion, see
+    /// instances are decoded into partial precision date/time objects
+    /// (`DicomDate`, `DicomTime`, `DicomDateTime`). To avoid this conversion, see
     /// `read_value_preserved`.
     ///
     /// # Errors

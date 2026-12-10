@@ -3,7 +3,9 @@
 //! ([`DicomDate`], [`DicomTime`], [`DicomDateTime`])
 //! so ranges can handle null components in date, time, date-time values.
 
-use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use jiff::ZonedDateTime;
+use jiff::civil;
+use jiff::tz::{Offset, TimeZone};
 use snafu::{Backtrace, OptionExt, ResultExt, Snafu};
 
 use crate::value::deserialize::{
@@ -35,8 +37,8 @@ pub enum Error {
         "Converting a time-zone naive value '{naive}' to a time-zone '{offset}' leads to invalid date-time or ambiguous results."
     ))]
     InvalidDateTime {
-        naive: NaiveDateTime,
-        offset: FixedOffset,
+        naive: civil::DateTime,
+        offset: Offset,
         backtrace: Backtrace,
     },
     #[snafu(display(
@@ -71,9 +73,9 @@ pub enum Error {
         "Parsing a date-time range from '{start}' to '{end}' with only one time-zone '{time_zone} value, second time-zone is missing.'"
     ))]
     AmbiguousDtRange {
-        start: NaiveDateTime,
-        end: NaiveDateTime,
-        time_zone: FixedOffset,
+        start: civil::DateTime,
+        end: civil::DateTime,
+        time_zone: Offset,
         backtrace: Backtrace,
     },
 }
@@ -90,7 +92,7 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 /// date / time / date-time range.
 ///
 /// Please note that precision does not equal validity. A precise 'YYYYMMDD' [`DicomDate`] can still
-/// fail to produce a valid [`chrono::NaiveDate`]
+/// fail to produce a valid [`jiff::civil::Date`]
 ///
 /// # Example
 ///
@@ -98,26 +100,26 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 /// # use dicom_core::value::{C, PrimitiveValue};
 /// # use smallvec::smallvec;
 /// # use std::error::Error;
-/// use chrono::{NaiveDate, NaiveTime};
+/// use jiff::civil;
 /// use dicom_core::value::{AsRange, DicomDate, DicomTime, DateRange, TimeRange};
 /// # fn main() -> Result<(), Box<dyn Error>> {
 ///
 /// let dicom_date = DicomDate::from_ym(2010,1)?;
 /// assert_eq!(dicom_date.is_precise(), false);
 /// assert_eq!(
-///     Some(dicom_date.earliest()?),
-///     NaiveDate::from_ymd_opt(2010,1,1)
+///     dicom_date.earliest()?,
+///     civil::date(2010, 1, 1)
 /// );
 /// assert_eq!(
-///     Some(dicom_date.latest()?),
-///     NaiveDate::from_ymd_opt(2010,1,31)
+///     dicom_date.latest()?,
+///     civil::date(2010, 1, 31)
 /// );
 ///
 /// let dicom_time = DicomTime::from_hm(10,0)?;
 /// assert_eq!(
 ///     dicom_time.range()?,
-///     TimeRange::from_start_to_end(NaiveTime::from_hms(10, 0, 0),
-///         NaiveTime::from_hms_micro_opt(10, 0, 59, 999_999).unwrap())?
+///     TimeRange::from_start_to_end(civil::time(10, 0, 0, 0),
+///         civil::time(10, 0, 59, 999_999_000))?
 /// );
 /// // only a time with 6 digits second fraction is considered precise
 /// assert!(dicom_time.exact().is_err());
@@ -126,7 +128,7 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 ///
 /// // This is the fastest way to get to a useful date value, but it fails not only for invalid
 /// // dates but for imprecise ones as well.
-/// assert!(primitive.to_naive_date().is_err());
+/// assert!(primitive.to_civil_date().is_err());
 ///
 /// // Take intermediate steps:
 ///
@@ -138,13 +140,13 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 /// // as we have a valid DicomDate value, let's check if it's precise.
 /// if dicom_date.is_precise(){
 ///         // no components are missing, we can proceed by calling .exact()
-///         // which calls the `chrono` library
-///         let precise_date: NaiveDate = dicom_date.exact()?;
+///         // which calls the `jiff` library
+///         let precise_date: civil::Date = dicom_date.exact()?;
 /// }
 /// else{
 ///         // day / month are missing, no need to call the expensive .exact() method - it will fail
 ///         // retrieve the earliest possible value directly from DicomDate
-///         let earliest: NaiveDate = dicom_date.earliest()?;
+///         let earliest: civil::Date = dicom_date.earliest()?;
 ///
 ///         // or convert the date to a date range instead
 ///         let date_range: DateRange = dicom_date.range()?;
@@ -193,7 +195,7 @@ pub trait AsRange {
 }
 
 impl AsRange for DicomDate {
-    type PreciseValue = NaiveDate;
+    type PreciseValue = civil::Date;
     type Range = DateRange;
 
     fn is_precise(&self) -> bool {
@@ -208,52 +210,24 @@ impl AsRange for DicomDate {
                 *self.day().unwrap_or(&1) as u32,
             )
         };
-        NaiveDate::from_ymd_opt(y, m, d).context(InvalidDateSnafu { y, m, d })
+        civil::Date::new(y as i16, m as i8, d as i8)
+            .ok()
+            .context(InvalidDateSnafu { y, m, d })
     }
 
     fn latest(&self) -> Result<Self::PreciseValue> {
         let (y, m, d) = (
-            self.year(),
-            self.month().unwrap_or(&12),
-            match self.day() {
-                Some(d) => *d as u32,
-                None => {
-                    let y = self.year();
-                    let m = self.month().unwrap_or(&12);
-                    if m == &12 {
-                        NaiveDate::from_ymd_opt(*y as i32 + 1, 1, 1).context(InvalidDateSnafu {
-                            y: *y as i32,
-                            m: 1u32,
-                            d: 1u32,
-                        })?
-                    } else {
-                        NaiveDate::from_ymd_opt(*y as i32, *m as u32 + 1, 1).context(
-                            InvalidDateSnafu {
-                                y: *y as i32,
-                                m: *m as u32,
-                                d: 1u32,
-                            },
-                        )?
-                    }
-                    .signed_duration_since(
-                        NaiveDate::from_ymd_opt(*y as i32, *m as u32, 1).context(
-                            InvalidDateSnafu {
-                                y: *y as i32,
-                                m: *m as u32,
-                                d: 1u32,
-                            },
-                        )?,
-                    )
-                    .num_days() as u32
-                }
-            },
+            *self.year() as i32,
+            *self.month().unwrap_or(&12) as u32,
+            *self.day().unwrap_or(&1) as u32,
         );
-
-        NaiveDate::from_ymd_opt(*y as i32, *m as u32, d).context(InvalidDateSnafu {
-            y: *y as i32,
-            m: *m as u32,
-            d,
-        })
+        let date = civil::Date::new(y as i16, m as i8, d as i8)
+            .ok()
+            .context(InvalidDateSnafu { y, m, d })?;
+        match self.day() {
+            Some(_) => Ok(date),
+            None => Ok(date.last_of_month()),
+        }
     }
 
     fn range(&self) -> Result<Self::Range> {
@@ -264,7 +238,7 @@ impl AsRange for DicomDate {
 }
 
 impl AsRange for DicomTime {
-    type PreciseValue = NaiveTime;
+    type PreciseValue = civil::Time;
     type Range = TimeRange;
 
     fn is_precise(&self) -> bool {
@@ -282,14 +256,14 @@ impl AsRange for DicomTime {
             },
         );
 
-        NaiveTime::from_hms_micro_opt((*h).into(), (*m).into(), (*s).into(), f).context(
-            InvalidTimeMicroSnafu {
+        civil::Time::new(*h as i8, *m as i8, *s as i8, (f * 1_000) as i32)
+            .ok()
+            .context(InvalidTimeMicroSnafu {
                 h: *h as u32,
                 m: *m as u32,
                 s: *s as u32,
                 f,
-            },
-        )
+            })
     }
     fn latest(&self) -> Result<Self::PreciseValue> {
         let (h, m, s, f) = (
@@ -303,14 +277,14 @@ impl AsRange for DicomTime {
                 }
             },
         );
-        NaiveTime::from_hms_micro_opt((*h).into(), (*m).into(), (*s).into(), f).context(
-            InvalidTimeMicroSnafu {
+        civil::Time::new(*h as i8, *m as i8, *s as i8, (f * 1_000) as i32)
+            .ok()
+            .context(InvalidTimeMicroSnafu {
                 h: *h as u32,
                 m: *m as u32,
                 s: *s as u32,
                 f,
-            },
-        )
+            })
     }
     fn range(&self) -> Result<Self::Range> {
         let start = self.earliest()?;
@@ -334,24 +308,21 @@ impl AsRange for DicomDateTime {
         let date = self.date().earliest()?;
         let time = match self.time() {
             Some(time) => time.earliest()?,
-            None => NaiveTime::from_hms_opt(0, 0, 0).context(InvalidTimeSnafu {
-                h: 0u32,
-                m: 0u32,
-                s: 0u32,
-            })?,
+            None => civil::Time::midnight(),
         };
 
+        let naive = civil::DateTime::from_parts(date, time);
         match self.time_zone() {
             Some(offset) => Ok(PreciseDateTime::TimeZone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(date, time))
-                    .single()
+                naive
+                    .to_zoned_datetime(TimeZone::fixed(*offset))
+                    .ok()
                     .context(InvalidDateTimeSnafu {
-                        naive: NaiveDateTime::new(date, time),
+                        naive,
                         offset: *offset,
                     })?,
             )),
-            None => Ok(PreciseDateTime::Naive(NaiveDateTime::new(date, time))),
+            None => Ok(PreciseDateTime::Naive(naive)),
         }
     }
 
@@ -359,27 +330,21 @@ impl AsRange for DicomDateTime {
         let date = self.date().latest()?;
         let time = match self.time() {
             Some(time) => time.latest()?,
-            None => NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).context(
-                InvalidTimeMicroSnafu {
-                    h: 23u32,
-                    m: 59u32,
-                    s: 59u32,
-                    f: 999_999u32,
-                },
-            )?,
+            None => civil::time(23, 59, 59, 999_999_000),
         };
 
+        let naive = civil::DateTime::from_parts(date, time);
         match self.time_zone() {
             Some(offset) => Ok(PreciseDateTime::TimeZone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(date, time))
-                    .single()
+                naive
+                    .to_zoned_datetime(TimeZone::fixed(*offset))
+                    .ok()
                     .context(InvalidDateTimeSnafu {
-                        naive: NaiveDateTime::new(date, time),
+                        naive,
                         offset: *offset,
                     })?,
             )),
-            None => Ok(PreciseDateTime::Naive(NaiveDateTime::new(date, time))),
+            None => Ok(PreciseDateTime::Naive(naive)),
         }
     }
     fn range(&self) -> Result<Self::Range> {
@@ -400,24 +365,53 @@ impl AsRange for DicomDateTime {
 }
 
 impl DicomDate {
+    /// Retrieves a [`jiff::civil::Date`]
+    /// if the value is precise up to the day of the month.
+    pub fn to_civil_date(self) -> Result<civil::Date> {
+        self.exact()
+    }
+
     /// Retrieves a [`chrono::NaiveDate`]
     /// if the value is precise up to the day of the month.
-    pub fn to_naive_date(self) -> Result<NaiveDate> {
-        self.exact()
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_date(self) -> Result<chrono::NaiveDate> {
+        let date = self.to_civil_date()?;
+        Ok(chrono::NaiveDate::from_ymd_opt(
+            date.year().into(),
+            date.month() as u32,
+            date.day() as u32,
+        )
+        .expect("jiff dates are within the range of chrono dates"))
     }
 }
 
 impl DicomTime {
-    /// Retrieves a [`chrono::NaiveTime`]
+    /// Retrieves a [`jiff::civil::Time`]
     /// if the value is precise up to the second.
     ///
     /// Missing second fraction defaults to zero.
-    pub fn to_naive_time(self) -> Result<NaiveTime> {
+    pub fn to_civil_time(self) -> Result<civil::Time> {
         if self.second().is_some() {
             self.earliest()
         } else {
             ImpreciseValueSnafu.fail()
         }
+    }
+
+    /// Retrieves a [`chrono::NaiveTime`]
+    /// if the value is precise up to the second.
+    ///
+    /// Missing second fraction defaults to zero.
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_time(self) -> Result<chrono::NaiveTime> {
+        let time = self.to_civil_time()?;
+        Ok(chrono::NaiveTime::from_hms_nano_opt(
+            time.hour() as u32,
+            time.minute() as u32,
+            time.second() as u32,
+            time.subsec_nanosecond() as u32,
+        )
+        .expect("jiff times are valid chrono times"))
     }
 }
 
@@ -430,67 +424,62 @@ impl DicomDateTime {
     }
 }
 
-/// Represents a date range as two [`Option<chrono::NaiveDate>`] values.
+/// Represents a date range as two [`Option<jiff::civil::Date>`] values.
 /// [`None`] means no upper or no lower bound for range is present.
 ///
 /// # Example
 /// ```
-/// use chrono::NaiveDate;
+/// use jiff::civil;
 /// use dicom_core::value::DateRange;
 ///
-/// let dr = DateRange::from_start(NaiveDate::from_ymd_opt(2000, 5, 3).unwrap());
+/// let dr = DateRange::from_start(civil::date(2000, 5, 3));
 ///
 /// assert!(dr.start().is_some());
 /// assert!(dr.end().is_none());
 /// ```
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
 pub struct DateRange {
-    start: Option<NaiveDate>,
-    end: Option<NaiveDate>,
+    start: Option<civil::Date>,
+    end: Option<civil::Date>,
 }
-/// Represents a time range as two [`Option<chrono::NaiveTime>`] values.
+/// Represents a time range as two [`Option<jiff::civil::Time>`] values.
 /// [`None`] means no upper or no lower bound for range is present.
 ///
 /// # Example
 /// ```
-/// use chrono::NaiveTime;
+/// use jiff::civil;
 /// use dicom_core::value::TimeRange;
 ///
-/// let tr = TimeRange::from_end(NaiveTime::from_hms_opt(10, 30, 15).unwrap());
+/// let tr = TimeRange::from_end(civil::time(10, 30, 15, 0));
 ///
 /// assert!(tr.start().is_none());
 /// assert!(tr.end().is_some());
 /// ```
 #[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
 pub struct TimeRange {
-    start: Option<NaiveTime>,
-    end: Option<NaiveTime>,
+    start: Option<civil::Time>,
+    end: Option<civil::Time>,
 }
 
 /// Represents a date-time range, that can either be time-zone naive or
 /// time-zone aware.
-/// It is stored as two [`Option<chrono::DateTime<FixedOffset>>`] or
-/// two [`Option<chrono::NaiveDateTime>`] values.
+/// It is stored as two [`Option<jiff::ZonedDateTime>`] or
+/// two [`Option<jiff::civil::DateTime>`] values.
 /// [`None`] means no upper or no lower bound for range is present.
 ///
 /// # Example
 /// ```
 /// # use std::error::Error;
 /// # fn main() -> Result<(), Box<dyn Error>> {
-/// use chrono::{NaiveDate, NaiveTime, NaiveDateTime, DateTime, FixedOffset, TimeZone};
+/// use jiff::civil;
+/// use jiff::tz::{self, TimeZone};
 /// use dicom_core::value::DateTimeRange;
 ///
-/// let offset = FixedOffset::west_opt(3600).unwrap();
+/// let time_zone = TimeZone::fixed(tz::offset(-1));
 ///
 /// let dtr = DateTimeRange::from_start_to_end_with_time_zone(
-///     offset.from_local_datetime(&NaiveDateTime::new(
-///         NaiveDate::from_ymd_opt(2000, 5, 6).unwrap(),
-///         NaiveTime::from_hms_opt(15, 0, 0).unwrap()
-///     )).unwrap(),
-///     offset.from_local_datetime(&NaiveDateTime::new(
-///         NaiveDate::from_ymd_opt(2000, 5, 6).unwrap(),
-///         NaiveTime::from_hms_opt(16, 30, 0).unwrap()
-///     )).unwrap()
+///     civil::datetime(2000, 5, 6, 15, 0, 0, 0).to_zoned_datetime(time_zone.clone())?,
+///     civil::datetime(2000, 5, 6, 16, 30, 0, 0).to_zoned_datetime(time_zone)?,
 /// )?;
 ///
 /// assert!(dtr.start().is_some());
@@ -498,24 +487,24 @@ pub struct TimeRange {
 ///  # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Eq, Hash, PartialEq)]
 pub enum DateTimeRange {
     /// DateTime range without time-zone information
     Naive {
-        start: Option<NaiveDateTime>,
-        end: Option<NaiveDateTime>,
+        start: Option<civil::DateTime>,
+        end: Option<civil::DateTime>,
     },
     /// DateTime range with time-zone information
     TimeZone {
-        start: Option<DateTime<FixedOffset>>,
-        end: Option<DateTime<FixedOffset>>,
+        start: Option<ZonedDateTime>,
+        end: Option<ZonedDateTime>,
     },
 }
 
 impl DateRange {
-    /// Constructs a new [`DateRange`] from two [`chrono::NaiveDate`] values
+    /// Constructs a new [`DateRange`] from two [`jiff::civil::Date`] values
     /// monotonically ordered in time.
-    pub fn from_start_to_end(start: NaiveDate, end: NaiveDate) -> Result<DateRange> {
+    pub fn from_start_to_end(start: civil::Date, end: civil::Date) -> Result<DateRange> {
         if start > end {
             RangeInversionSnafu {
                 start: start.to_string(),
@@ -530,9 +519,9 @@ impl DateRange {
         }
     }
 
-    /// Constructs a new [`DateRange`] beginning with a [`chrono::NaiveDate`] value
+    /// Constructs a new [`DateRange`] beginning with a [`jiff::civil::Date`] value
     /// and no upper limit.
-    pub fn from_start(start: NaiveDate) -> DateRange {
+    pub fn from_start(start: civil::Date) -> DateRange {
         DateRange {
             start: Some(start),
             end: None,
@@ -540,8 +529,8 @@ impl DateRange {
     }
 
     /// Constructs a new [`DateRange`] with no lower limit, ending with a
-    /// [`chrono::NaiveDate`] value.
-    pub fn from_end(end: NaiveDate) -> DateRange {
+    /// [`jiff::civil::Date`] value.
+    pub fn from_end(end: civil::Date) -> DateRange {
         DateRange {
             start: None,
             end: Some(end),
@@ -549,20 +538,20 @@ impl DateRange {
     }
 
     /// Returns a reference to lower bound of range.
-    pub fn start(&self) -> Option<&NaiveDate> {
+    pub fn start(&self) -> Option<&civil::Date> {
         self.start.as_ref()
     }
 
     /// Returns a reference to upper bound of range.
-    pub fn end(&self) -> Option<&NaiveDate> {
+    pub fn end(&self) -> Option<&civil::Date> {
         self.end.as_ref()
     }
 }
 
 impl TimeRange {
-    /// Constructs a new [`TimeRange`] from two [`chrono::NaiveTime`] values
+    /// Constructs a new [`TimeRange`] from two [`jiff::civil::Time`] values
     /// monotonically ordered in time.
-    pub fn from_start_to_end(start: NaiveTime, end: NaiveTime) -> Result<TimeRange> {
+    pub fn from_start_to_end(start: civil::Time, end: civil::Time) -> Result<TimeRange> {
         if start > end {
             RangeInversionSnafu {
                 start: start.to_string(),
@@ -577,9 +566,9 @@ impl TimeRange {
         }
     }
 
-    /// Constructs a new [`TimeRange`] beginning with a [`chrono::NaiveTime`]
+    /// Constructs a new [`TimeRange`] beginning with a [`jiff::civil::Time`]
     /// value and no upper limit.
-    pub fn from_start(start: NaiveTime) -> TimeRange {
+    pub fn from_start(start: civil::Time) -> TimeRange {
         TimeRange {
             start: Some(start),
             end: None,
@@ -587,8 +576,8 @@ impl TimeRange {
     }
 
     /// Constructs a new [`TimeRange`] with no lower limit, ending with a
-    /// [`chrono::NaiveTime`] value.
-    pub fn from_end(end: NaiveTime) -> TimeRange {
+    /// [`jiff::civil::Time`] value.
+    pub fn from_end(end: civil::Time) -> TimeRange {
         TimeRange {
             start: None,
             end: Some(end),
@@ -596,22 +585,22 @@ impl TimeRange {
     }
 
     /// Returns a reference to the lower bound of the range.
-    pub fn start(&self) -> Option<&NaiveTime> {
+    pub fn start(&self) -> Option<&civil::Time> {
         self.start.as_ref()
     }
 
     /// Returns a reference to the upper bound of the range.
-    pub fn end(&self) -> Option<&NaiveTime> {
+    pub fn end(&self) -> Option<&civil::Time> {
         self.end.as_ref()
     }
 }
 
 impl DateTimeRange {
     /// Constructs a new time-zone aware [`DateTimeRange`] from two
-    /// [`chrono::DateTime<FixedOffset>`] values monotonically ordered in time.
+    /// [`jiff::ZonedDateTime`] values monotonically ordered in time.
     pub fn from_start_to_end_with_time_zone(
-        start: DateTime<FixedOffset>,
-        end: DateTime<FixedOffset>,
+        start: ZonedDateTime,
+        end: ZonedDateTime,
     ) -> Result<DateTimeRange> {
         if start > end {
             RangeInversionSnafu {
@@ -628,8 +617,11 @@ impl DateTimeRange {
     }
 
     /// Constructs a new time-zone naive [`DateTimeRange`] from two
-    /// [`chrono::NaiveDateTime`] values monotonically ordered in time.
-    pub fn from_start_to_end(start: NaiveDateTime, end: NaiveDateTime) -> Result<DateTimeRange> {
+    /// [`jiff::civil::DateTime`] values monotonically ordered in time.
+    pub fn from_start_to_end(
+        start: civil::DateTime,
+        end: civil::DateTime,
+    ) -> Result<DateTimeRange> {
         if start > end {
             RangeInversionSnafu {
                 start: start.to_string(),
@@ -645,8 +637,8 @@ impl DateTimeRange {
     }
 
     /// Constructs a new time-zone aware [`DateTimeRange`] beginning with a
-    /// [`chrono::DateTime<FixedOffset>`] value and no upper limit.
-    pub fn from_start_with_time_zone(start: DateTime<FixedOffset>) -> DateTimeRange {
+    /// [`jiff::ZonedDateTime`] value and no upper limit.
+    pub fn from_start_with_time_zone(start: ZonedDateTime) -> DateTimeRange {
         DateTimeRange::TimeZone {
             start: Some(start),
             end: None,
@@ -654,8 +646,8 @@ impl DateTimeRange {
     }
 
     /// Constructs a new time-zone naive [`DateTimeRange`] beginning with a
-    /// [`chrono::NaiveDateTime`] value and no upper limit.
-    pub fn from_start(start: NaiveDateTime) -> DateTimeRange {
+    /// [`jiff::civil::DateTime`] value and no upper limit.
+    pub fn from_start(start: civil::DateTime) -> DateTimeRange {
         DateTimeRange::Naive {
             start: Some(start),
             end: None,
@@ -663,8 +655,8 @@ impl DateTimeRange {
     }
 
     /// Constructs a new time-zone aware [`DateTimeRange`] with no lower limit,
-    /// ending with a [`chrono::DateTime<FixedOffset>`] value.
-    pub fn from_end_with_time_zone(end: DateTime<FixedOffset>) -> DateTimeRange {
+    /// ending with a [`jiff::ZonedDateTime`] value.
+    pub fn from_end_with_time_zone(end: ZonedDateTime) -> DateTimeRange {
         DateTimeRange::TimeZone {
             start: None,
             end: Some(end),
@@ -672,8 +664,8 @@ impl DateTimeRange {
     }
 
     /// Constructs a new time-zone naive [`DateTimeRange`] with no lower limit,
-    /// ending with a [`chrono::NaiveDateTime`] value.
-    pub fn from_end(end: NaiveDateTime) -> DateTimeRange {
+    /// ending with a [`jiff::civil::DateTime`] value.
+    pub fn from_end(end: civil::DateTime) -> DateTimeRange {
         DateTimeRange::Naive {
             start: None,
             end: Some(end),
@@ -684,7 +676,7 @@ impl DateTimeRange {
     pub fn start(&self) -> Option<PreciseDateTime> {
         match self {
             DateTimeRange::Naive { start, .. } => start.map(PreciseDateTime::Naive),
-            DateTimeRange::TimeZone { start, .. } => start.map(PreciseDateTime::TimeZone),
+            DateTimeRange::TimeZone { start, .. } => start.clone().map(PreciseDateTime::TimeZone),
         }
     }
 
@@ -692,7 +684,7 @@ impl DateTimeRange {
     pub fn end(&self) -> Option<PreciseDateTime> {
         match self {
             DateTimeRange::Naive { start: _, end } => end.map(PreciseDateTime::Naive),
-            DateTimeRange::TimeZone { start: _, end } => end.map(PreciseDateTime::TimeZone),
+            DateTimeRange::TimeZone { start: _, end } => end.clone().map(PreciseDateTime::TimeZone),
         }
     }
 
@@ -705,36 +697,26 @@ impl DateTimeRange {
         let start_date = dr.start();
         let end_date = dr.end();
 
-        let start_time = *tr
-            .start()
-            .unwrap_or(&NaiveTime::from_hms_opt(0, 0, 0).context(InvalidTimeSnafu {
-                h: 0u32,
-                m: 0u32,
-                s: 0u32,
-            })?);
-        let end_time =
-            *tr.end()
-                .unwrap_or(&NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).context(
-                    InvalidTimeMicroSnafu {
-                        h: 23u32,
-                        m: 59u32,
-                        s: 59u32,
-                        f: 999_999u32,
-                    },
-                )?);
+        let start_time = tr.start().copied().unwrap_or(civil::Time::midnight());
+        let end_time = tr
+            .end()
+            .copied()
+            .unwrap_or(civil::time(23, 59, 59, 999_999_000));
 
         match start_date {
             Some(sd) => match end_date {
                 Some(ed) => Ok(DateTimeRange::from_start_to_end(
-                    NaiveDateTime::new(*sd, start_time),
-                    NaiveDateTime::new(*ed, end_time),
+                    civil::DateTime::from_parts(*sd, start_time),
+                    civil::DateTime::from_parts(*ed, end_time),
                 )?),
-                None => Ok(DateTimeRange::from_start(NaiveDateTime::new(
+                None => Ok(DateTimeRange::from_start(civil::DateTime::from_parts(
                     *sd, start_time,
                 ))),
             },
             None => match end_date {
-                Some(ed) => Ok(DateTimeRange::from_end(NaiveDateTime::new(*ed, end_time))),
+                Some(ed) => Ok(DateTimeRange::from_end(civil::DateTime::from_parts(
+                    *ed, end_time,
+                ))),
                 None => panic!("Impossible combination of two None values for a date range."),
             },
         }
@@ -829,13 +811,13 @@ pub fn parse_time_range(buf: &[u8]) -> Result<TimeRange> {
 pub trait AmbiguousDtRangeParser {
     /// Retrieve a [DateTimeRange] if the lower range bound is missing a time-zone
     fn parse_with_ambiguous_start(
-        ambiguous_start: NaiveDateTime,
-        end: DateTime<FixedOffset>,
+        ambiguous_start: civil::DateTime,
+        end: ZonedDateTime,
     ) -> Result<DateTimeRange>;
     /// Retrieve a [DateTimeRange] if the upper range bound is missing a time-zone
     fn parse_with_ambiguous_end(
-        start: DateTime<FixedOffset>,
-        ambiguous_end: NaiveDateTime,
+        start: ZonedDateTime,
+        ambiguous_end: civil::DateTime,
     ) -> Result<DateTimeRange>;
 }
 
@@ -871,16 +853,15 @@ pub struct IgnoreTimeZone;
 
 impl AmbiguousDtRangeParser for ToKnownTimeZone {
     fn parse_with_ambiguous_start(
-        ambiguous_start: NaiveDateTime,
-        end: DateTime<FixedOffset>,
+        ambiguous_start: civil::DateTime,
+        end: ZonedDateTime,
     ) -> Result<DateTimeRange> {
-        let start = end
-            .offset()
-            .from_local_datetime(&ambiguous_start)
-            .single()
+        let start = ambiguous_start
+            .to_zoned_datetime(TimeZone::fixed(end.offset()))
+            .ok()
             .context(InvalidDateTimeSnafu {
                 naive: ambiguous_start,
-                offset: *end.offset(),
+                offset: end.offset(),
             })?;
         if start > end {
             RangeInversionSnafu {
@@ -896,16 +877,15 @@ impl AmbiguousDtRangeParser for ToKnownTimeZone {
         }
     }
     fn parse_with_ambiguous_end(
-        start: DateTime<FixedOffset>,
-        ambiguous_end: NaiveDateTime,
+        start: ZonedDateTime,
+        ambiguous_end: civil::DateTime,
     ) -> Result<DateTimeRange> {
-        let end = start
-            .offset()
-            .from_local_datetime(&ambiguous_end)
-            .single()
+        let end = ambiguous_end
+            .to_zoned_datetime(TimeZone::fixed(start.offset()))
+            .ok()
             .context(InvalidDateTimeSnafu {
                 naive: ambiguous_end,
-                offset: *start.offset(),
+                offset: start.offset(),
             })?;
         if start > end {
             RangeInversionSnafu {
@@ -924,11 +904,11 @@ impl AmbiguousDtRangeParser for ToKnownTimeZone {
 
 impl AmbiguousDtRangeParser for FailOnAmbiguousRange {
     fn parse_with_ambiguous_end(
-        start: DateTime<FixedOffset>,
-        end: NaiveDateTime,
+        start: ZonedDateTime,
+        end: civil::DateTime,
     ) -> Result<DateTimeRange> {
-        let time_zone = *start.offset();
-        let start = start.naive_local();
+        let time_zone = start.offset();
+        let start = start.datetime();
         AmbiguousDtRangeSnafu {
             start,
             end,
@@ -937,11 +917,11 @@ impl AmbiguousDtRangeParser for FailOnAmbiguousRange {
         .fail()
     }
     fn parse_with_ambiguous_start(
-        start: NaiveDateTime,
-        end: DateTime<FixedOffset>,
+        start: civil::DateTime,
+        end: ZonedDateTime,
     ) -> Result<DateTimeRange> {
-        let time_zone = *end.offset();
-        let end = end.naive_local();
+        let time_zone = end.offset();
+        let end = end.datetime();
         AmbiguousDtRangeSnafu {
             start,
             end,
@@ -953,16 +933,16 @@ impl AmbiguousDtRangeParser for FailOnAmbiguousRange {
 
 impl AmbiguousDtRangeParser for ToLocalTimeZone {
     fn parse_with_ambiguous_start(
-        ambiguous_start: NaiveDateTime,
-        end: DateTime<FixedOffset>,
+        ambiguous_start: civil::DateTime,
+        end: ZonedDateTime,
     ) -> Result<DateTimeRange> {
-        let start = Local::now()
-            .offset()
-            .from_local_datetime(&ambiguous_start)
-            .single()
+        let offset = ZonedDateTime::now().offset();
+        let start = ambiguous_start
+            .to_zoned_datetime(TimeZone::fixed(offset))
+            .ok()
             .context(InvalidDateTimeSnafu {
                 naive: ambiguous_start,
-                offset: *end.offset(),
+                offset,
             })?;
         if start > end {
             RangeInversionSnafu {
@@ -978,16 +958,16 @@ impl AmbiguousDtRangeParser for ToLocalTimeZone {
         }
     }
     fn parse_with_ambiguous_end(
-        start: DateTime<FixedOffset>,
-        ambiguous_end: NaiveDateTime,
+        start: ZonedDateTime,
+        ambiguous_end: civil::DateTime,
     ) -> Result<DateTimeRange> {
-        let end = Local::now()
-            .offset()
-            .from_local_datetime(&ambiguous_end)
-            .single()
+        let offset = ZonedDateTime::now().offset();
+        let end = ambiguous_end
+            .to_zoned_datetime(TimeZone::fixed(offset))
+            .ok()
             .context(InvalidDateTimeSnafu {
                 naive: ambiguous_end,
-                offset: *start.offset(),
+                offset,
             })?;
         if start > end {
             RangeInversionSnafu {
@@ -1006,10 +986,10 @@ impl AmbiguousDtRangeParser for ToLocalTimeZone {
 
 impl AmbiguousDtRangeParser for IgnoreTimeZone {
     fn parse_with_ambiguous_start(
-        ambiguous_start: NaiveDateTime,
-        end: DateTime<FixedOffset>,
+        ambiguous_start: civil::DateTime,
+        end: ZonedDateTime,
     ) -> Result<DateTimeRange> {
-        let end = end.naive_local();
+        let end = end.datetime();
         if ambiguous_start > end {
             RangeInversionSnafu {
                 start: ambiguous_start.to_string(),
@@ -1024,10 +1004,10 @@ impl AmbiguousDtRangeParser for IgnoreTimeZone {
         }
     }
     fn parse_with_ambiguous_end(
-        start: DateTime<FixedOffset>,
-        ambiguous_end: NaiveDateTime,
+        start: ZonedDateTime,
+        ambiguous_end: civil::DateTime,
     ) -> Result<DateTimeRange> {
-        let start = start.naive_local();
+        let start = start.datetime();
         if start > ambiguous_end {
             RangeInversionSnafu {
                 start: start.to_string(),
@@ -1193,35 +1173,29 @@ mod tests {
     #[test]
     fn test_date_range() {
         assert_eq!(
-            DateRange::from_start(NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()).start(),
-            Some(&NaiveDate::from_ymd_opt(2020, 1, 1).unwrap())
+            DateRange::from_start(civil::date(2020, 1, 1)).start(),
+            Some(&civil::date(2020, 1, 1))
         );
         assert_eq!(
-            DateRange::from_end(NaiveDate::from_ymd_opt(2020, 12, 31).unwrap()).end(),
-            Some(&NaiveDate::from_ymd_opt(2020, 12, 31).unwrap())
+            DateRange::from_end(civil::date(2020, 12, 31)).end(),
+            Some(&civil::date(2020, 12, 31))
         );
         assert_eq!(
-            DateRange::from_start_to_end(
-                NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
-                NaiveDate::from_ymd_opt(2020, 12, 31).unwrap()
-            )
-            .unwrap()
-            .start(),
-            Some(&NaiveDate::from_ymd_opt(2020, 1, 1).unwrap())
+            DateRange::from_start_to_end(civil::date(2020, 1, 1), civil::date(2020, 12, 31))
+                .unwrap()
+                .start(),
+            Some(&civil::date(2020, 1, 1))
         );
         assert_eq!(
-            DateRange::from_start_to_end(
-                NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
-                NaiveDate::from_ymd_opt(2020, 12, 31).unwrap()
-            )
-            .unwrap()
-            .end(),
-            Some(&NaiveDate::from_ymd_opt(2020, 12, 31).unwrap())
+            DateRange::from_start_to_end(civil::date(2020, 1, 1), civil::date(2020, 12, 31))
+                .unwrap()
+                .end(),
+            Some(&civil::date(2020, 12, 31))
         );
         assert!(matches!(
             DateRange::from_start_to_end(
-                NaiveDate::from_ymd_opt(2020, 12, 1).unwrap(),
-                NaiveDate::from_ymd_opt(2020, 1, 1).unwrap()
+                civil::date(2020, 12, 1),
+                civil::date(2020, 1, 1)
             ),
             Err(Error::RangeInversion {
                 start, end ,.. }) if start == "2020-12-01" && end == "2020-01-01"
@@ -1231,234 +1205,182 @@ mod tests {
     #[test]
     fn test_time_range() {
         assert_eq!(
-            TimeRange::from_start(NaiveTime::from_hms_opt(5, 5, 5).unwrap()).start(),
-            Some(&NaiveTime::from_hms_opt(5, 5, 5).unwrap())
+            TimeRange::from_start(civil::time(5, 5, 5, 0)).start(),
+            Some(&civil::time(5, 5, 5, 0))
         );
         assert_eq!(
-            TimeRange::from_end(NaiveTime::from_hms_opt(5, 5, 5).unwrap()).end(),
-            Some(&NaiveTime::from_hms_opt(5, 5, 5).unwrap())
+            TimeRange::from_end(civil::time(5, 5, 5, 0)).end(),
+            Some(&civil::time(5, 5, 5, 0))
         );
         assert_eq!(
-            TimeRange::from_start_to_end(
-                NaiveTime::from_hms_opt(5, 5, 5).unwrap(),
-                NaiveTime::from_hms_opt(5, 5, 6).unwrap()
-            )
-            .unwrap()
-            .start(),
-            Some(&NaiveTime::from_hms_opt(5, 5, 5).unwrap())
+            TimeRange::from_start_to_end(civil::time(5, 5, 5, 0), civil::time(5, 5, 6, 0))
+                .unwrap()
+                .start(),
+            Some(&civil::time(5, 5, 5, 0))
         );
         assert_eq!(
-            TimeRange::from_start_to_end(
-                NaiveTime::from_hms_opt(5, 5, 5).unwrap(),
-                NaiveTime::from_hms_opt(5, 5, 6).unwrap()
-            )
-            .unwrap()
-            .end(),
-            Some(&NaiveTime::from_hms_opt(5, 5, 6).unwrap())
+            TimeRange::from_start_to_end(civil::time(5, 5, 5, 0), civil::time(5, 5, 6, 0))
+                .unwrap()
+                .end(),
+            Some(&civil::time(5, 5, 6, 0))
         );
         assert!(matches!(
             TimeRange::from_start_to_end(
-                NaiveTime::from_hms_micro_opt(5, 5, 5, 123_456).unwrap(),
-                NaiveTime::from_hms_micro_opt(5, 5, 5, 123_450).unwrap()
+                civil::time(5, 5, 5, 123_456_000),
+                civil::time(5, 5, 5, 123_450_000)
             ),
             Err(Error::RangeInversion {
-                start, end ,.. }) if start == "05:05:05.123456" && end == "05:05:05.123450"
+                start, end ,.. }) if start == "05:05:05.123456" && end == "05:05:05.12345"
         ));
     }
 
     #[test]
     fn test_datetime_range_with_time_zone() {
-        let offset = FixedOffset::west_opt(3600).unwrap();
+        let offset = Offset::from_seconds(-3600).unwrap();
 
         assert_eq!(
             DateTimeRange::from_start_with_time_zone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             )
             .start(),
             Some(PreciseDateTime::TimeZone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             ))
         );
         assert_eq!(
             DateTimeRange::from_end_with_time_zone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             )
             .end(),
             Some(PreciseDateTime::TimeZone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             ))
         );
         assert_eq!(
             DateTimeRange::from_start_to_end_with_time_zone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap(),
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 5000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             )
             .unwrap()
             .start(),
             Some(PreciseDateTime::TimeZone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             ))
         );
         assert_eq!(
             DateTimeRange::from_start_to_end_with_time_zone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap(),
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 5000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             )
             .unwrap()
             .end(),
             Some(PreciseDateTime::TimeZone(
-                offset
-                    .from_local_datetime(&NaiveDateTime::new(
-                        NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                        NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
-                    ))
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 5000))
+                    .to_zoned_datetime(TimeZone::fixed(offset))
                     .unwrap()
             ))
         );
         assert!(matches!(
             DateTimeRange::from_start_to_end_with_time_zone(
-                offset
-                .from_local_datetime(&NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
-                ))
-                .unwrap(),
-                offset
-                .from_local_datetime(&NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                ))
-                .unwrap()
+                civil::DateTime::from_parts(
+                    civil::date(1990, 1, 1),
+                    civil::time(1, 1, 1, 5000)
+                ).to_zoned_datetime(TimeZone::fixed(offset)).unwrap(),
+                civil::DateTime::from_parts(
+                    civil::date(1990, 1, 1),
+                    civil::time(1, 1, 1, 1000)
+                ).to_zoned_datetime(TimeZone::fixed(offset)).unwrap()
             )
            ,
             Err(Error::RangeInversion {
                 start, end ,.. })
-                if start == "1990-01-01 01:01:01.000005 -01:00" &&
-                   end == "1990-01-01 01:01:01.000001 -01:00"
+                if start == "1990-01-01T01:01:01.000005-01:00[-01:00]" &&
+                   end == "1990-01-01T01:01:01.000001-01:00[-01:00]"
         ));
     }
 
     #[test]
     fn test_datetime_range_naive() {
         assert_eq!(
-            DateTimeRange::from_start(NaiveDateTime::new(
-                NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
+            DateTimeRange::from_start(civil::DateTime::from_parts(
+                civil::date(1990, 1, 1),
+                civil::time(1, 1, 1, 1000)
             ))
             .start(),
-            Some(PreciseDateTime::Naive(NaiveDateTime::new(
-                NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
+            Some(PreciseDateTime::Naive(civil::DateTime::from_parts(
+                civil::date(1990, 1, 1),
+                civil::time(1, 1, 1, 1000)
             )))
         );
         assert_eq!(
-            DateTimeRange::from_end(NaiveDateTime::new(
-                NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
+            DateTimeRange::from_end(civil::DateTime::from_parts(
+                civil::date(1990, 1, 1),
+                civil::time(1, 1, 1, 1000)
             ))
             .end(),
-            Some(PreciseDateTime::Naive(NaiveDateTime::new(
-                NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
+            Some(PreciseDateTime::Naive(civil::DateTime::from_parts(
+                civil::date(1990, 1, 1),
+                civil::time(1, 1, 1, 1000)
             )))
         );
         assert_eq!(
             DateTimeRange::from_start_to_end(
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                ),
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
-                )
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000)),
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 5000))
             )
             .unwrap()
             .start(),
-            Some(PreciseDateTime::Naive(NaiveDateTime::new(
-                NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
+            Some(PreciseDateTime::Naive(civil::DateTime::from_parts(
+                civil::date(1990, 1, 1),
+                civil::time(1, 1, 1, 1000)
             )))
         );
         assert_eq!(
             DateTimeRange::from_start_to_end(
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
-                ),
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
-                )
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 1000)),
+                civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(1, 1, 1, 5000))
             )
             .unwrap()
             .end(),
-            Some(PreciseDateTime::Naive(NaiveDateTime::new(
-                NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
+            Some(PreciseDateTime::Naive(civil::DateTime::from_parts(
+                civil::date(1990, 1, 1),
+                civil::time(1, 1, 1, 5000)
             )))
         );
         assert!(matches!(
             DateTimeRange::from_start_to_end(
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 5).unwrap()
+                civil::DateTime::from_parts(
+                    civil::date(1990, 1, 1),
+                    civil::time(1, 1, 1, 5000)
                 ),
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(1, 1, 1, 1).unwrap()
+                civil::DateTime::from_parts(
+                    civil::date(1990, 1, 1),
+                    civil::time(1, 1, 1, 1000)
                 )
             )
            ,
             Err(Error::RangeInversion {
                 start, end ,.. })
-                if start == "1990-01-01 01:01:01.000005" &&
-                   end == "1990-01-01 01:01:01.000001"
+                if start == "1990-01-01T01:01:01.000005" &&
+                   end == "1990-01-01T01:01:01.000001"
         ));
     }
 
@@ -1468,49 +1390,49 @@ mod tests {
             parse_date_range(b"-19900201").ok(),
             Some(DateRange {
                 start: None,
-                end: Some(NaiveDate::from_ymd_opt(1990, 2, 1).unwrap())
+                end: Some(civil::date(1990, 2, 1))
             })
         );
         assert_eq!(
             parse_date_range(b"-202002").ok(),
             Some(DateRange {
                 start: None,
-                end: Some(NaiveDate::from_ymd_opt(2020, 2, 29).unwrap())
+                end: Some(civil::date(2020, 2, 29))
             })
         );
         assert_eq!(
             parse_date_range(b"-0020").ok(),
             Some(DateRange {
                 start: None,
-                end: Some(NaiveDate::from_ymd_opt(20, 12, 31).unwrap())
+                end: Some(civil::date(20, 12, 31))
             })
         );
         assert_eq!(
             parse_date_range(b"0002-").ok(),
             Some(DateRange {
-                start: Some(NaiveDate::from_ymd_opt(2, 1, 1).unwrap()),
+                start: Some(civil::date(2, 1, 1)),
                 end: None
             })
         );
         assert_eq!(
             parse_date_range(b"000203-").ok(),
             Some(DateRange {
-                start: Some(NaiveDate::from_ymd_opt(2, 3, 1).unwrap()),
+                start: Some(civil::date(2, 3, 1)),
                 end: None
             })
         );
         assert_eq!(
             parse_date_range(b"00020307-").ok(),
             Some(DateRange {
-                start: Some(NaiveDate::from_ymd_opt(2, 3, 7).unwrap()),
+                start: Some(civil::date(2, 3, 7)),
                 end: None
             })
         );
         assert_eq!(
             parse_date_range(b"0002-202002  ").ok(),
             Some(DateRange {
-                start: Some(NaiveDate::from_ymd_opt(2, 1, 1).unwrap()),
-                end: Some(NaiveDate::from_ymd_opt(2020, 2, 29).unwrap())
+                start: Some(civil::date(2, 1, 1)),
+                end: Some(civil::date(2020, 2, 29))
             })
         );
         assert!(parse_date_range(b"0002").is_err());
@@ -1524,48 +1446,48 @@ mod tests {
             parse_time_range(b"-101010.123456789").ok(),
             Some(TimeRange {
                 start: None,
-                end: Some(NaiveTime::from_hms_micro_opt(10, 10, 10, 123_456).unwrap())
+                end: Some(civil::time(10, 10, 10, 123_456_000))
             })
         );
         assert_eq!(
             parse_time_range(b"-101010.123 ").ok(),
             Some(TimeRange {
                 start: None,
-                end: Some(NaiveTime::from_hms_micro_opt(10, 10, 10, 123_999).unwrap())
+                end: Some(civil::time(10, 10, 10, 123_999_000))
             })
         );
         assert_eq!(
             parse_time_range(b"-01 ").ok(),
             Some(TimeRange {
                 start: None,
-                end: Some(NaiveTime::from_hms_micro_opt(1, 59, 59, 999_999).unwrap())
+                end: Some(civil::time(1, 59, 59, 999_999_000))
             })
         );
         assert_eq!(
             parse_time_range(b"101010.123456-").ok(),
             Some(TimeRange {
-                start: Some(NaiveTime::from_hms_micro_opt(10, 10, 10, 123_456).unwrap()),
+                start: Some(civil::time(10, 10, 10, 123_456_000)),
                 end: None
             })
         );
         assert_eq!(
             parse_time_range(b"101010.123-").ok(),
             Some(TimeRange {
-                start: Some(NaiveTime::from_hms_micro_opt(10, 10, 10, 123_000).unwrap()),
+                start: Some(civil::time(10, 10, 10, 123_000_000)),
                 end: None
             })
         );
         assert_eq!(
             parse_time_range(b"1010-").ok(),
             Some(TimeRange {
-                start: Some(NaiveTime::from_hms_opt(10, 10, 0).unwrap()),
+                start: Some(civil::time(10, 10, 0, 0)),
                 end: None
             })
         );
         assert_eq!(
             parse_time_range(b"00-").ok(),
             Some(TimeRange {
-                start: Some(NaiveTime::from_hms_opt(0, 0, 0).unwrap()),
+                start: Some(civil::time(0, 0, 0, 0)),
                 end: None
             })
         );
@@ -1577,9 +1499,9 @@ mod tests {
             parse_datetime_range(b"-20200229153420.123456").ok(),
             Some(DateTimeRange::Naive {
                 start: None,
-                end: Some(NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
-                    NaiveTime::from_hms_micro_opt(15, 34, 20, 123_456).unwrap()
+                end: Some(civil::DateTime::from_parts(
+                    civil::date(2020, 2, 29),
+                    civil::time(15, 34, 20, 123_456_000)
                 ))
             })
         );
@@ -1587,9 +1509,9 @@ mod tests {
             parse_datetime_range(b"-20200229153420.123").ok(),
             Some(DateTimeRange::Naive {
                 start: None,
-                end: Some(NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
-                    NaiveTime::from_hms_micro_opt(15, 34, 20, 123_999).unwrap()
+                end: Some(civil::DateTime::from_parts(
+                    civil::date(2020, 2, 29),
+                    civil::time(15, 34, 20, 123_999_000)
                 ))
             })
         );
@@ -1597,9 +1519,9 @@ mod tests {
             parse_datetime_range(b"-20200229153420").ok(),
             Some(DateTimeRange::Naive {
                 start: None,
-                end: Some(NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
-                    NaiveTime::from_hms_micro_opt(15, 34, 20, 999_999).unwrap()
+                end: Some(civil::DateTime::from_parts(
+                    civil::date(2020, 2, 29),
+                    civil::time(15, 34, 20, 999_999_000)
                 ))
             })
         );
@@ -1607,9 +1529,9 @@ mod tests {
             parse_datetime_range(b"-2020022915").ok(),
             Some(DateTimeRange::Naive {
                 start: None,
-                end: Some(NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
-                    NaiveTime::from_hms_micro_opt(15, 59, 59, 999_999).unwrap()
+                end: Some(civil::DateTime::from_parts(
+                    civil::date(2020, 2, 29),
+                    civil::time(15, 59, 59, 999_999_000)
                 ))
             })
         );
@@ -1617,18 +1539,18 @@ mod tests {
             parse_datetime_range(b"-202002").ok(),
             Some(DateTimeRange::Naive {
                 start: None,
-                end: Some(NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
-                    NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
+                end: Some(civil::DateTime::from_parts(
+                    civil::date(2020, 2, 29),
+                    civil::time(23, 59, 59, 999_999_000)
                 ))
             })
         );
         assert_eq!(
             parse_datetime_range(b"0002-").ok(),
             Some(DateTimeRange::Naive {
-                start: Some(NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2, 1, 1).unwrap(),
-                    NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
+                start: Some(civil::DateTime::from_parts(
+                    civil::date(2, 1, 1),
+                    civil::time(0, 0, 0, 0)
                 )),
                 end: None
             })
@@ -1636,9 +1558,9 @@ mod tests {
         assert_eq!(
             parse_datetime_range(b"00021231-").ok(),
             Some(DateTimeRange::Naive {
-                start: Some(NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2, 12, 31).unwrap(),
-                    NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
+                start: Some(civil::DateTime::from_parts(
+                    civil::date(2, 12, 31),
+                    civil::time(0, 0, 0, 0)
                 )),
                 end: None
             })
@@ -1648,22 +1570,17 @@ mod tests {
             parse_datetime_range(b"19900101+0500-1999+1400").ok(),
             Some(DateTimeRange::TimeZone {
                 start: Some(
-                    FixedOffset::east_opt(5 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                            NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
-                        ))
+                    civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(0, 0, 0, 0))
+                        .to_zoned_datetime(TimeZone::fixed(Offset::from_seconds(5 * 3600).unwrap()))
                         .unwrap()
                 ),
                 end: Some(
-                    FixedOffset::east_opt(14 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1999, 12, 31).unwrap(),
-                            NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
-                        ))
-                        .unwrap()
+                    civil::DateTime::from_parts(
+                        civil::date(1999, 12, 31),
+                        civil::time(23, 59, 59, 999_999_000)
+                    )
+                    .to_zoned_datetime(TimeZone::fixed(Offset::from_seconds(14 * 3600).unwrap()))
+                    .unwrap()
                 )
             })
         );
@@ -1672,22 +1589,19 @@ mod tests {
             parse_datetime_range(b"19900101-0500-1999-1200").ok(),
             Some(DateTimeRange::TimeZone {
                 start: Some(
-                    FixedOffset::west_opt(5 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                            NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
+                    civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(0, 0, 0, 0))
+                        .to_zoned_datetime(TimeZone::fixed(
+                            Offset::from_seconds(-(5 * 3600)).unwrap()
                         ))
                         .unwrap()
                 ),
                 end: Some(
-                    FixedOffset::west_opt(12 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1999, 12, 31).unwrap(),
-                            NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
-                        ))
-                        .unwrap()
+                    civil::DateTime::from_parts(
+                        civil::date(1999, 12, 31),
+                        civil::time(23, 59, 59, 999_999_000)
+                    )
+                    .to_zoned_datetime(TimeZone::fixed(Offset::from_seconds(-(12 * 3600)).unwrap()))
+                    .unwrap()
                 )
             })
         );
@@ -1696,22 +1610,19 @@ mod tests {
             parse_datetime_range(b"19900101+1400-1999-1200").ok(),
             Some(DateTimeRange::TimeZone {
                 start: Some(
-                    FixedOffset::east_opt(14 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                            NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
+                    civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(0, 0, 0, 0))
+                        .to_zoned_datetime(TimeZone::fixed(
+                            Offset::from_seconds(14 * 3600).unwrap()
                         ))
                         .unwrap()
                 ),
                 end: Some(
-                    FixedOffset::west_opt(12 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1999, 12, 31).unwrap(),
-                            NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
-                        ))
-                        .unwrap()
+                    civil::DateTime::from_parts(
+                        civil::date(1999, 12, 31),
+                        civil::time(23, 59, 59, 999_999_000)
+                    )
+                    .to_zoned_datetime(TimeZone::fixed(Offset::from_seconds(-(12 * 3600)).unwrap()))
+                    .unwrap()
                 )
             })
         );
@@ -1721,22 +1632,19 @@ mod tests {
             parse_datetime_range(b"19900101-1200-1999").unwrap(),
             DateTimeRange::TimeZone {
                 start: Some(
-                    FixedOffset::west_opt(12 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1990, 1, 1).unwrap(),
-                            NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
+                    civil::DateTime::from_parts(civil::date(1990, 1, 1), civil::time(0, 0, 0, 0))
+                        .to_zoned_datetime(TimeZone::fixed(
+                            Offset::from_seconds(-(12 * 3600)).unwrap()
                         ))
                         .unwrap()
                 ),
                 end: Some(
-                    Local::now()
-                        .offset()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(1999, 12, 31).unwrap(),
-                            NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
-                        ))
-                        .unwrap()
+                    civil::DateTime::from_parts(
+                        civil::date(1999, 12, 31),
+                        civil::time(23, 59, 59, 999_999_000)
+                    )
+                    .to_zoned_datetime(TimeZone::fixed(ZonedDateTime::now().offset()))
+                    .unwrap()
                 )
             }
         );
@@ -1747,22 +1655,17 @@ mod tests {
             parse_datetime_range(b"0050-0500-1000").unwrap(),
             DateTimeRange::TimeZone {
                 start: Some(
-                    Local::now()
-                        .offset()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(50, 1, 1).unwrap(),
-                            NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
-                        ))
+                    civil::DateTime::from_parts(civil::date(50, 1, 1), civil::time(0, 0, 0, 0))
+                        .to_zoned_datetime(TimeZone::fixed(ZonedDateTime::now().offset()))
                         .unwrap()
                 ),
                 end: Some(
-                    FixedOffset::west_opt(10 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(500, 12, 31).unwrap(),
-                            NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
-                        ))
-                        .unwrap()
+                    civil::DateTime::from_parts(
+                        civil::date(500, 12, 31),
+                        civil::time(23, 59, 59, 999_999_000)
+                    )
+                    .to_zoned_datetime(TimeZone::fixed(Offset::from_seconds(-(10 * 3600)).unwrap()))
+                    .unwrap()
                 )
             }
         );
