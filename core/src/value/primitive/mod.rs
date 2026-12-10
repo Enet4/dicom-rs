@@ -188,9 +188,6 @@ impl std::error::Error for ConvertValueError {
 
 pub type Result<T, E = InvalidValueReadError> = std::result::Result<T, E>;
 
-// Re-exported from chrono
-pub use chrono::{NaiveDate, NaiveTime};
-
 /// An aggregation of one or more elements in a value.
 pub type C<T> = SmallVec<[T; 2]>;
 
@@ -1389,7 +1386,7 @@ mod tests {
     use crate::dicom_value;
     use crate::value::partial::{DicomDate, DicomDateTime, DicomTime};
     use crate::value::{PrimitiveValue, ValueType};
-    use chrono::FixedOffset;
+    use jiff::tz::Offset;
     use smallvec::smallvec;
 
     #[test]
@@ -1559,7 +1556,7 @@ mod tests {
 
         // single date-time with time zone, no second fragment
         // b"20121221093001+0100 "
-        let offset = FixedOffset::east_opt(3600).unwrap();
+        let offset = Offset::from_seconds(3600).unwrap();
         let val = PrimitiveValue::from(
             DicomDateTime::from_date_and_time_with_time_zone(
                 DicomDate::from_ymd(2012, 12, 21).unwrap(),
@@ -1585,7 +1582,7 @@ mod tests {
         let dicom_date_time = DicomDateTime::from_date_and_time_with_time_zone(
             DicomDate::from_ymd(2024, 8, 26).unwrap(),
             DicomTime::from_hms_micro(19, 41, 38, 0).unwrap(),
-            FixedOffset::west_opt(0).unwrap(),
+            Offset::UTC,
         )
         .unwrap();
         let val = PrimitiveValue::from(dicom_date_time);

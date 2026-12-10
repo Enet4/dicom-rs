@@ -2,16 +2,17 @@
 
 use super::*;
 use crate::value::{ConvertValueError, deserialize, range};
+use jiff::civil;
 
 impl PrimitiveValue {
-    /// Retrieve a single [`chrono::NaiveDate`] from this value.
+    /// Retrieve a single [`jiff::civil::Date`] from this value.
     ///
     /// Please note, that this is a shortcut to obtain a usable date from a primitive value.
     /// As per standard, the stored value might not be precise. It is highly recommended to
     /// use [`to_date`] as the only way to obtain dates.
     ///
     /// If the value is already represented as a precise [`DicomDate`], it is converted
-    ///  to a [`NaiveDate`] value. It fails for imprecise values.
+    ///  to a [`jiff::civil::Date`] value. It fails for imprecise values.
     /// If the value is a string or sequence of strings,
     /// the first string is decoded to obtain a date, potentially failing if the
     /// string does not represent a valid date.
@@ -31,46 +32,46 @@ impl PrimitiveValue {
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue, DicomDate};
     /// # use smallvec::smallvec;
-    /// # use chrono::NaiveDate;
+    /// # use jiff::civil;
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     ///
     /// assert_eq!(
     ///     PrimitiveValue::Date(smallvec![
     ///         DicomDate::from_ymd(2014, 10, 12)?,
     ///     ])
-    ///     .to_naive_date().ok(),
-    ///     Some(NaiveDate::from_ymd(2014, 10, 12)),
+    ///     .to_civil_date().ok(),
+    ///     Some(civil::date(2014, 10, 12)),
     /// );
     ///
     /// assert_eq!(
     ///     PrimitiveValue::Strs(smallvec![
     ///         "20141012".to_string(),
     ///     ])
-    ///     .to_naive_date().ok(),
-    ///     Some(NaiveDate::from_ymd(2014, 10, 12)),
+    ///     .to_civil_date().ok(),
+    ///     Some(civil::date(2014, 10, 12)),
     /// );
     ///
     /// assert!(
     ///     PrimitiveValue::Str("201410".to_string())
-    ///     .to_naive_date().is_err()
+    ///     .to_civil_date().is_err()
     /// );
     /// # Ok(())
     /// # }
     /// ```
-    pub fn to_naive_date(&self) -> Result<NaiveDate, ConvertValueError> {
+    pub fn to_civil_date(&self) -> Result<civil::Date, ConvertValueError> {
         match self {
             PrimitiveValue::Date(v) if !v.is_empty() => v[0]
-                .to_naive_date()
+                .to_civil_date()
                 .context(ParseDateRangeSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveDate",
+                    requested: "Date",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
             PrimitiveValue::Str(s) => deserialize::parse_date(s.as_bytes())
                 .context(ParseDateSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveDate",
+                    requested: "Date",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
@@ -78,7 +79,7 @@ impl PrimitiveValue {
                 deserialize::parse_date(s.first().map(|s| s.as_bytes()).unwrap_or(&[]))
                     .context(ParseDateSnafu)
                     .map_err(|err| ConvertValueError {
-                        requested: "NaiveDate",
+                        requested: "Date",
                         original: self.value_type(),
                         cause: Some(Box::from(err)),
                     })
@@ -86,19 +87,19 @@ impl PrimitiveValue {
             PrimitiveValue::U8(bytes) => deserialize::parse_date(bytes)
                 .context(ParseDateSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveDate",
+                    requested: "Date",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
             _ => Err(ConvertValueError {
-                requested: "NaiveDate",
+                requested: "Date",
                 original: self.value_type(),
                 cause: None,
             }),
         }
     }
 
-    /// Retrieve the full sequence of [`chrono::NaiveDate`]s from this value.
+    /// Retrieve the full sequence of [`jiff::civil::Date`]s from this value.
     ///
     /// Please note, that this is a shortcut to obtain usable dates from a primitive value.
     /// As per standard, the stored values might not be precise. It is highly recommended to
@@ -127,38 +128,38 @@ impl PrimitiveValue {
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue, DicomDate};
     /// # use smallvec::smallvec;
-    /// # use chrono::NaiveDate;
+    /// # use jiff::civil;
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     ///
     /// assert_eq!(
     ///     PrimitiveValue::Date(smallvec![
     ///         DicomDate::from_ymd(2014, 10, 12)?,
-    ///     ]).to_multi_naive_date().ok(),
-    ///     Some(vec![NaiveDate::from_ymd(2014, 10, 12)]),
+    ///     ]).to_multi_civil_date().ok(),
+    ///     Some(vec![civil::date(2014, 10, 12)]),
     /// );
     ///
     /// assert_eq!(
     ///     PrimitiveValue::Strs(smallvec![
     ///         "20141012".to_string(),
     ///         "20200828".to_string(),
-    ///     ]).to_multi_naive_date().ok(),
+    ///     ]).to_multi_civil_date().ok(),
     ///     Some(vec![
-    ///         NaiveDate::from_ymd(2014, 10, 12),
-    ///         NaiveDate::from_ymd(2020, 8, 28),
+    ///         civil::date(2014, 10, 12),
+    ///         civil::date(2020, 8, 28),
     ///     ]),
     /// );
     /// # Ok(())
     /// # }
     /// ```
-    pub fn to_multi_naive_date(&self) -> Result<Vec<NaiveDate>, ConvertValueError> {
+    pub fn to_multi_civil_date(&self) -> Result<Vec<civil::Date>, ConvertValueError> {
         match self {
             PrimitiveValue::Date(v) if !v.is_empty() => v
                 .into_iter()
-                .map(|d| d.to_naive_date())
+                .map(|d| d.to_civil_date())
                 .collect::<Result<Vec<_>, _>>()
                 .context(ParseDateRangeSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveDate",
+                    requested: "Date",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
@@ -167,7 +168,7 @@ impl PrimitiveValue {
                     .map(|date| vec![date])
                     .context(ParseDateSnafu)
                     .map_err(|err| ConvertValueError {
-                        requested: "NaiveDate",
+                        requested: "Date",
                         original: self.value_type(),
                         cause: Some(Box::from(err)),
                     })
@@ -178,7 +179,7 @@ impl PrimitiveValue {
                 .collect::<Result<Vec<_>, _>>()
                 .context(ParseDateSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveDate",
+                    requested: "Date",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
@@ -188,12 +189,12 @@ impl PrimitiveValue {
                 .collect::<Result<Vec<_>, _>>()
                 .context(ParseDateSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveDate",
+                    requested: "Date",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
             _ => Err(ConvertValueError {
-                requested: "NaiveDate",
+                requested: "Date",
                 original: self.value_type(),
                 cause: None,
             }),
@@ -209,9 +210,9 @@ impl PrimitiveValue {
     /// If the value is a sequence of [`U8`] bytes, the bytes are
     /// first interpreted as an ASCII character string.
     ///
-    /// Unlike Rust's [`chrono::NaiveDate`], [`DicomDate`] allows for missing date components.
+    /// Unlike Rust's [`jiff::civil::Date`], [`DicomDate`] allows for missing date components.
     /// [`DicomDate`] implements [`AsRange`] trait, so specific
-    /// [`chrono::NaiveDate`] values can be retrieved.
+    /// [`jiff::civil::Date`] values can be retrieved.
     ///
     /// - [`AsRange::exact`]
     /// - [`AsRange::earliest`]
@@ -225,7 +226,7 @@ impl PrimitiveValue {
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue};
     /// # use smallvec::smallvec;
-    /// # use chrono::NaiveDate;
+    /// # use jiff::civil;
     /// # use std::error::Error;
     /// use dicom_core::value::{AsRange, DicomDate};
     /// # fn main() -> Result<(), Box<dyn Error>> {
@@ -240,11 +241,11 @@ impl PrimitiveValue {
     ///     );
     ///  assert_eq!(
     ///     date.earliest()?,
-    ///     NaiveDate::from_ymd(2000,2,1)
+    ///     civil::date(2000, 2, 1)
     ///     );
     ///  assert_eq!(
     ///     date.latest()?,
-    ///     NaiveDate::from_ymd(2000,2,29)
+    ///     civil::date(2000, 2, 29)
     ///     );
     ///  assert!(date.exact().is_err());
     ///
@@ -253,10 +254,10 @@ impl PrimitiveValue {
     ///     date.is_precise(),
     ///     true
     ///     );
-    ///  // .to_naive_date() works only for precise values
+    ///  // .to_civil_date() works only for precise values
     ///  assert_eq!(
     ///     date.exact()?,
-    ///     date.to_naive_date()?
+    ///     date.to_civil_date()?
     ///  );
     /// # Ok(())
     /// # }
@@ -368,14 +369,14 @@ impl PrimitiveValue {
         }
     }
 
-    /// Retrieve a single [`chrono::NaiveTime`] from this value.
+    /// Retrieve a single [`jiff::civil::Time`] from this value.
     ///
     /// Please note, that this is a shortcut to obtain a usable time from a primitive value.
     /// As per standard, the stored value might not be precise. It is highly recommended to
     /// use [`Self::to_time`] as the only way to obtain times.
     ///
     /// If the value is represented as a precise [`DicomTime`],
-    /// it is converted to a [`NaiveTime`].
+    /// it is converted to a [`jiff::civil::Time`].
     /// It fails for imprecise values,
     /// as in, those which do not specify up to at least the seconds.
     /// If the value is a string or sequence of strings,
@@ -396,29 +397,29 @@ impl PrimitiveValue {
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue, DicomTime};
     /// # use smallvec::smallvec;
-    /// # use chrono::NaiveTime;
+    /// # use jiff::civil;
     /// # use std::error::Error;
     /// # fn main() -> Result<(), Box<dyn Error>> {
     ///
     /// assert_eq!(
-    ///     PrimitiveValue::from(DicomTime::from_hms(11, 2, 45)?).to_naive_time().ok(),
-    ///     Some(NaiveTime::from_hms(11, 2, 45)),
+    ///     PrimitiveValue::from(DicomTime::from_hms(11, 2, 45)?).to_civil_time().ok(),
+    ///     Some(civil::time(11, 2, 45, 0)),
     /// );
     ///
     /// assert_eq!(
-    ///     PrimitiveValue::from("110245.78").to_naive_time().ok(),
-    ///     Some(NaiveTime::from_hms_milli(11, 2, 45, 780)),
+    ///     PrimitiveValue::from("110245.78").to_civil_time().ok(),
+    ///     Some(civil::time(11, 2, 45, 780_000_000)),
     /// );
     /// # Ok(())
     /// # }
     /// ```
-    pub fn to_naive_time(&self) -> Result<NaiveTime, ConvertValueError> {
+    pub fn to_civil_time(&self) -> Result<civil::Time, ConvertValueError> {
         match self {
             PrimitiveValue::Time(v) if !v.is_empty() => v[0]
-                .to_naive_time()
+                .to_civil_time()
                 .context(ParseTimeRangeSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveTime",
+                    requested: "Time",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
@@ -427,7 +428,7 @@ impl PrimitiveValue {
                     .map(|(date, _rest)| date)
                     .context(ParseTimeSnafu)
                     .map_err(|err| ConvertValueError {
-                        requested: "NaiveTime",
+                        requested: "Time",
                         original: self.value_type(),
                         cause: Some(Box::from(err)),
                     })
@@ -440,7 +441,7 @@ impl PrimitiveValue {
             .map(|(date, _rest)| date)
             .context(ParseTimeSnafu)
             .map_err(|err| ConvertValueError {
-                requested: "NaiveTime",
+                requested: "Time",
                 original: self.value_type(),
                 cause: Some(Box::from(err)),
             }),
@@ -448,26 +449,26 @@ impl PrimitiveValue {
                 .map(|(date, _rest)| date)
                 .context(ParseTimeSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveTime",
+                    requested: "Time",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
             _ => Err(ConvertValueError {
-                requested: "NaiveTime",
+                requested: "Time",
                 original: self.value_type(),
                 cause: None,
             }),
         }
     }
 
-    /// Retrieve the full sequence of [`chrono::NaiveTime`]s from this value.
+    /// Retrieve the full sequence of [`jiff::civil::Time`]s from this value.
     ///
     /// Please note, that this is a shortcut to obtain a usable time from a primitive value.
     /// As per standard, the stored values might not be precise. It is highly recommended to
     /// use [`to_multi_time`] as the only way to obtain times.
     ///
     /// If the value is already represented as a sequence of precise [`DicomTime`] values,
-    /// it is converted to a sequence of [`NaiveTime`] values. It fails for imprecise values.
+    /// it is converted to a sequence of [`jiff::civil::Time`] values. It fails for imprecise values.
     /// If the value is a string or sequence of strings,
     /// the strings are decoded to obtain a date, potentially failing if
     /// any of the strings does not represent a valid date.
@@ -490,37 +491,37 @@ impl PrimitiveValue {
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue, DicomTime};
     /// # use smallvec::smallvec;
-    /// # use chrono::NaiveTime;
+    /// # use jiff::civil;
     /// # use std::error::Error;
     /// # fn main() -> Result<(), Box<dyn Error>> {
     ///
     /// assert_eq!(
-    ///     PrimitiveValue::from(DicomTime::from_hms(22, 58, 2)?).to_multi_naive_time().ok(),
-    ///     Some(vec![NaiveTime::from_hms(22, 58, 2)]),
+    ///     PrimitiveValue::from(DicomTime::from_hms(22, 58, 2)?).to_multi_civil_time().ok(),
+    ///     Some(vec![civil::time(22, 58, 2, 0)]),
     /// );
     ///
     /// assert_eq!(
     ///     PrimitiveValue::Strs(smallvec![
     ///         "225802.1".to_string(),
     ///         "225916.742388".to_string(),
-    ///     ]).to_multi_naive_time().ok(),
+    ///     ]).to_multi_civil_time().ok(),
     ///     Some(vec![
-    ///         NaiveTime::from_hms_micro(22, 58, 2, 100_000),
-    ///         NaiveTime::from_hms_micro(22, 59, 16, 742_388),
+    ///         civil::time(22, 58, 2, 100_000_000),
+    ///         civil::time(22, 59, 16, 742_388_000),
     ///     ]),
     /// );
     /// # Ok(())
     /// # }
     /// ```
-    pub fn to_multi_naive_time(&self) -> Result<Vec<NaiveTime>, ConvertValueError> {
+    pub fn to_multi_civil_time(&self) -> Result<Vec<civil::Time>, ConvertValueError> {
         match self {
             PrimitiveValue::Time(v) if !v.is_empty() => v
                 .into_iter()
-                .map(|t| t.to_naive_time())
+                .map(|t| t.to_civil_time())
                 .collect::<Result<Vec<_>, _>>()
                 .context(ParseTimeRangeSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveTime",
+                    requested: "Time",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
@@ -529,7 +530,7 @@ impl PrimitiveValue {
                     .map(|(date, _rest)| vec![date])
                     .context(ParseDateSnafu)
                     .map_err(|err| ConvertValueError {
-                        requested: "NaiveTime",
+                        requested: "Time",
                         original: self.value_type(),
                         cause: Some(Box::from(err)),
                     })
@@ -543,7 +544,7 @@ impl PrimitiveValue {
                 .collect::<Result<Vec<_>, _>>()
                 .context(ParseDateSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveTime",
+                    requested: "Time",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
@@ -553,12 +554,12 @@ impl PrimitiveValue {
                 .collect::<Result<Vec<_>, _>>()
                 .context(ParseDateSnafu)
                 .map_err(|err| ConvertValueError {
-                    requested: "NaiveTime",
+                    requested: "Time",
                     original: self.value_type(),
                     cause: Some(Box::from(err)),
                 }),
             _ => Err(ConvertValueError {
-                requested: "NaiveTime",
+                requested: "Time",
                 original: self.value_type(),
                 cause: None,
             }),
@@ -574,8 +575,8 @@ impl PrimitiveValue {
     /// If the value is a sequence of [`U8`] bytes, the bytes are
     /// first interpreted as an ASCII character string.
     ///
-    /// Unlike Rust's [`chrono::NaiveTime`], [`DicomTime`] allows for missing time components.
-    /// [`DicomTime`] implements [`AsRange`] trait, so specific [`chrono::NaiveTime`] values can be retrieved.
+    /// Unlike Rust's [`jiff::civil::Time`], [`DicomTime`] allows for missing time components.
+    /// [`DicomTime`] implements [`AsRange`] trait, so specific [`jiff::civil::Time`] values can be retrieved.
     ///
     /// - [`AsRange::exact`]
     /// - [`AsRange::earliest`]
@@ -588,7 +589,7 @@ impl PrimitiveValue {
     ///
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue};
-    /// # use chrono::NaiveTime;
+    /// # use jiff::civil;
     /// use dicom_core::value::{AsRange, DicomTime};
     /// # use std::error::Error;
     /// # fn main() -> Result<(), Box<dyn Error>> {
@@ -603,11 +604,11 @@ impl PrimitiveValue {
     ///     );
     ///  assert_eq!(
     ///     time.earliest()?,
-    ///     NaiveTime::from_hms(10,0,0)
+    ///     civil::time(10, 0, 0, 0)
     ///     );
     ///  assert_eq!(
     ///     time.latest()?,
-    ///     NaiveTime::from_hms_micro(10,59,59,999_999)
+    ///     civil::time(10, 59, 59, 999_999_000)
     ///     );
     ///  assert!(time.exact().is_err());
     ///
@@ -615,11 +616,11 @@ impl PrimitiveValue {
     ///  // not a precise value, fraction of second is unspecified
     ///  assert!(second.to_time()?.exact().is_err());
     ///
-    ///  // .to_naive_time() yields a result, for at least second precision values
+    ///  // .to_civil_time() yields a result, for at least second precision values
     ///  // second fraction defaults to zeros
     ///  assert_eq!(
-    ///     second.to_time()?.to_naive_time()?,
-    ///     NaiveTime::from_hms(10,12,59)
+    ///     second.to_time()?.to_civil_time()?,
+    ///     civil::time(10, 12, 59, 0)
     ///  );
     ///
     ///  let fraction6 = PrimitiveValue::Str("101259.123456".into());
@@ -635,7 +636,7 @@ impl PrimitiveValue {
     ///
     ///  assert_eq!(
     ///     fraction6.to_time()?.exact()?,
-    ///     fraction6.to_time()?.to_naive_time()?
+    ///     fraction6.to_time()?.to_civil_time()?
     ///  );
     ///
     /// # Ok(())
@@ -693,8 +694,8 @@ impl PrimitiveValue {
     /// If the value is a sequence of [`U8`] bytes, the bytes are
     /// first interpreted as an ASCII character string.
     ///
-    /// Unlike Rust's [`chrono::NaiveTime`], [`DicomTime`] allows for missing time components.
-    /// [`DicomTime`] implements [`AsRange`] trait, so specific [`chrono::NaiveTime`] values can be retrieved.
+    /// Unlike Rust's [`jiff::civil::Time`], [`DicomTime`] allows for missing time components.
+    /// [`DicomTime`] implements [`AsRange`] trait, so specific [`jiff::civil::Time`] values can be retrieved.
     ///
     /// - [`AsRange::exact`]
     /// - [`AsRange::earliest`]
@@ -781,8 +782,8 @@ impl PrimitiveValue {
     /// If the value is a sequence of [`U8`] bytes, the bytes are
     /// first interpreted as an ASCII character string.
     ///
-    /// Unlike Rust's [`chrono::DateTime`], [`DicomDateTime`] allows for missing date or time components.
-    /// [`DicomDateTime`] implements [`AsRange`] trait, so specific [`chrono::DateTime`] values can be retrieved.
+    /// Unlike [`jiff::civil::DateTime`] or [`jiff::ZonedDateTime`], [`DicomDateTime`] allows for missing date or time components.
+    /// [`DicomDateTime`] implements [`AsRange`] trait, so specific [`PreciseDateTime`] values can be retrieved.
     ///
     /// - [`AsRange::exact`]
     /// - [`AsRange::earliest`]
@@ -796,7 +797,8 @@ impl PrimitiveValue {
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue};
     /// # use smallvec::smallvec;
-    /// # use chrono::{DateTime, FixedOffset, TimeZone, NaiveDateTime, NaiveDate, NaiveTime};
+    /// # use jiff::civil;
+    /// # use jiff::tz::{self, TimeZone};
     /// # use std::error::Error;
     /// use dicom_core::value::{DicomDateTime, AsRange, DateTimeRange, PreciseDateTime};
     ///
@@ -807,48 +809,31 @@ impl PrimitiveValue {
     ///
     /// assert_eq!(
     ///     dt_value.earliest()?,
-    ///     PreciseDateTime::Naive(NaiveDateTime::new(
-    ///      NaiveDate::from_ymd_opt(2012, 12, 21).unwrap(),
-    ///      NaiveTime::from_hms_micro_opt(9, 30, 1, 100_000).unwrap()
-    ///         ))
+    ///     PreciseDateTime::Naive(civil::datetime(2012, 12, 21, 9, 30, 1, 100_000_000))
     /// );
     /// assert_eq!(
     ///     dt_value.latest()?,
-    ///     PreciseDateTime::Naive(NaiveDateTime::new(
-    ///      NaiveDate::from_ymd_opt(2012, 12, 21).unwrap(),
-    ///      NaiveTime::from_hms_micro_opt(9, 30, 1, 199_999).unwrap()
-    ///         ))
+    ///     PreciseDateTime::Naive(civil::datetime(2012, 12, 21, 9, 30, 1, 199_999_000))
     /// );
     ///
-    /// let default_offset = FixedOffset::east_opt(3600).unwrap();
+    /// let time_zone = TimeZone::fixed(tz::offset(1));
     /// // let's parse a date-time text value with full precision with a time-zone east +01:00.
     /// let dt_value = PrimitiveValue::from("20121221093001.123456+0100").to_datetime()?;
     ///
     /// // date-time has all components
     /// assert_eq!(dt_value.is_precise(), true);
     ///
+    /// let expected = civil::datetime(2012, 12, 21, 9, 30, 1, 123_456_000)
+    ///     .to_zoned_datetime(time_zone)?;
     /// assert_eq!(
     ///     dt_value.exact()?,
-    ///     PreciseDateTime::TimeZone(
-    ///     default_offset
-    ///     .ymd_opt(2012, 12, 21).unwrap()
-    ///     .and_hms_micro_opt(9, 30, 1, 123_456).unwrap()
-    ///     )
-    ///
+    ///     PreciseDateTime::TimeZone(expected.clone())
     /// );
     ///
     /// // ranges are inclusive, for a precise value, two identical values are returned
     /// assert_eq!(
     ///     dt_value.range()?,
-    ///     DateTimeRange::from_start_to_end_with_time_zone(
-    ///         FixedOffset::east_opt(3600).unwrap()
-    ///             .ymd_opt(2012, 12, 21).unwrap()
-    ///             .and_hms_micro_opt(9, 30, 1, 123_456).unwrap(),
-    ///         FixedOffset::east_opt(3600).unwrap()
-    ///             .ymd_opt(2012, 12, 21).unwrap()
-    ///             .and_hms_micro_opt(9, 30, 1, 123_456).unwrap()
-    ///     )?
-    ///
+    ///     DateTimeRange::from_start_to_end_with_time_zone(expected.clone(), expected)?
     /// );
     /// # Ok(())
     /// # }
@@ -954,7 +939,7 @@ impl PrimitiveValue {
     ///
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue};
-    /// use chrono::{NaiveDate};
+    /// use jiff::civil;
     /// # use std::error::Error;
     /// use dicom_core::value::{DateRange};
     ///
@@ -964,11 +949,11 @@ impl PrimitiveValue {
     ///
     /// assert_eq!(
     ///     da_range.start(),
-    ///     Some(&NaiveDate::from_ymd(2012, 1, 1))
+    ///     Some(&civil::date(2012, 1, 1))
     /// );
     /// assert_eq!(
     ///     da_range.end(),
-    ///     Some(&NaiveDate::from_ymd(2013, 05, 31))
+    ///     Some(&civil::date(2013, 05, 31))
     /// );
     ///
     /// let range_from = PrimitiveValue::from("2012-").to_date_range()?;
@@ -1038,7 +1023,7 @@ impl PrimitiveValue {
     ///
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue};
-    /// use chrono::{NaiveTime};
+    /// use jiff::civil;
     /// # use std::error::Error;
     /// use dicom_core::value::{TimeRange};
     ///
@@ -1049,13 +1034,13 @@ impl PrimitiveValue {
     /// // null components default to zeros
     /// assert_eq!(
     ///     tm_range.start(),
-    ///     Some(&NaiveTime::from_hms(2, 0, 0))
+    ///     Some(&civil::time(2, 0, 0, 0))
     /// );
     ///
     /// // unspecified part of second fraction defaults to latest possible
     /// assert_eq!(
     ///     tm_range.end(),
-    ///     Some(&NaiveTime::from_hms_micro(15, 30, 0, 123_999))
+    ///     Some(&civil::time(15, 30, 0, 123_999_000))
     /// );
     ///
     /// let range_from = PrimitiveValue::from("01-").to_time_range()?;
@@ -1126,7 +1111,9 @@ impl PrimitiveValue {
     ///
     /// ```
     /// # use dicom_core::value::{C, PrimitiveValue};
-    /// use chrono::{DateTime, NaiveDate, NaiveTime, NaiveDateTime, FixedOffset, TimeZone, Local};
+    /// use jiff::civil;
+    /// use jiff::tz::{self, TimeZone};
+    /// use jiff::ZonedDateTime;
     /// # use std::error::Error;
     /// use dicom_core::value::{DateTimeRange, PreciseDateTime};
     ///
@@ -1141,20 +1128,18 @@ impl PrimitiveValue {
     /// assert_eq!(
     ///     dt_range.start(),
     ///     Some(PreciseDateTime::TimeZone(
-    ///         FixedOffset::east_opt(5*3600).unwrap().ymd_opt(1992, 1, 1).unwrap()
-    ///         .and_hms_micro_opt(15, 30, 20, 123_000).unwrap()
-    ///         )
-    ///     )
+    ///         civil::datetime(1992, 1, 1, 15, 30, 20, 123_000_000)
+    ///             .to_zoned_datetime(TimeZone::fixed(tz::offset(5)))?
+    ///     ))
     /// );
     ///
     /// // upper bound of range is parsed into a PreciseDateTimeResult::TimeZone variant
     /// assert_eq!(
     ///     dt_range.end(),
     ///     Some(PreciseDateTime::TimeZone(
-    ///         FixedOffset::east_opt(3*3600).unwrap().ymd_opt(1993, 12, 31).unwrap()
-    ///         .and_hms_micro_opt(23, 59, 59, 999_999).unwrap()
-    ///         )
-    ///     )
+    ///         civil::datetime(1993, 12, 31, 23, 59, 59, 999_999_000)
+    ///             .to_zoned_datetime(TimeZone::fixed(tz::offset(3)))?
+    ///     ))
     /// );
     ///
     /// let lower = PrimitiveValue::from("2012-").to_datetime_range()?;
@@ -1167,16 +1152,15 @@ impl PrimitiveValue {
     ///
     /// // It will be replaced with the local clock time-zone offset
     /// // This can be customized with [to_datetime_range_custom()]
+    /// let local_offset = ZonedDateTime::now().offset();
     /// assert_eq!(
     ///   dt_range,
     ///   DateTimeRange::TimeZone{
-    ///         start: Some(FixedOffset::east_opt(5*3600).unwrap()
-    ///             .ymd_opt(1992, 1, 1).unwrap()
-    ///             .and_hms_micro_opt(0, 0, 0, 0).unwrap()
+    ///         start: Some(civil::datetime(1992, 1, 1, 0, 0, 0, 0)
+    ///             .to_zoned_datetime(TimeZone::fixed(tz::offset(5)))?
     ///         ),
-    ///         end: Some(Local::now().offset()
-    ///             .ymd_opt(1993, 12, 31).unwrap()
-    ///             .and_hms_micro_opt(23, 59, 59, 999_999).unwrap()
+    ///         end: Some(civil::datetime(1993, 12, 31, 23, 59, 59, 999_999_000)
+    ///             .to_zoned_datetime(TimeZone::fixed(local_offset))?
     ///         )
     ///     }
     /// );
@@ -1244,7 +1228,7 @@ impl PrimitiveValue {
     /// # use dicom_core::value::{C, PrimitiveValue};
     /// # use std::error::Error;
     /// use dicom_core::value::range::{AmbiguousDtRangeParser, ToKnownTimeZone, IgnoreTimeZone, FailOnAmbiguousRange, DateTimeRange};
-    /// use chrono::{NaiveDate, NaiveTime, NaiveDateTime};
+    /// use jiff::civil;
     /// # fn main() -> Result<(), Box<dyn Error>> {
     ///
     /// // The upper bound time-zone is missing
@@ -1264,19 +1248,19 @@ impl PrimitiveValue {
     /// );
     ///
     /// // ignore parsed time-zone, retrieve a time-zone naive range
-    /// let naive_range = PrimitiveValue::from("1992+0599-1993")
+    /// let civil_range = PrimitiveValue::from("1992+0599-1993")
     ///     .to_datetime_range_custom::<IgnoreTimeZone>()?;
     ///
     /// assert_eq!(
-    ///     naive_range,
+    ///     civil_range,
     ///     DateTimeRange::from_start_to_end(
-    ///         NaiveDateTime::new(
-    ///             NaiveDate::from_ymd_opt(1992, 1, 1).unwrap(),
-    ///             NaiveTime::from_hms_micro_opt(0, 0, 0, 0).unwrap()
+    ///         civil::DateTime::from_parts(
+    ///             civil::date(1992, 1, 1),
+    ///             civil::time(0, 0, 0, 0)
     ///         ),
-    ///         NaiveDateTime::new(
-    ///             NaiveDate::from_ymd_opt(1993, 12, 31).unwrap(),
-    ///             NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
+    ///         civil::DateTime::from_parts(
+    ///             civil::date(1993, 12, 31),
+    ///             civil::time(23, 59, 59, 999_999_000)
     ///         )
     ///     ).unwrap()
     /// );
@@ -1349,38 +1333,40 @@ mod tests {
             TimeRange, ValueType, primitive::PrimitiveValue,
         },
     };
-    use chrono::{FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone as _};
+    use jiff::ZonedDateTime;
+    use jiff::civil;
+    use jiff::tz::{Offset, TimeZone};
     use smallvec::smallvec;
 
     #[test]
-    fn primitive_value_to_naive_date() {
-        // to NaiveDate
+    fn primitive_value_to_civil_date() {
+        // to civil Date
         assert_eq!(
             PrimitiveValue::Date(smallvec![DicomDate::from_ymd(2014, 10, 12).unwrap()])
-                .to_naive_date()
+                .to_civil_date()
                 .unwrap(),
-            NaiveDate::from_ymd_opt(2014, 10, 12).unwrap(),
+            civil::date(2014, 10, 12),
         );
         // from text (Str)
         assert_eq!(
-            dicom_value!(Str, "20141012").to_naive_date().unwrap(),
-            NaiveDate::from_ymd_opt(2014, 10, 12).unwrap(),
+            dicom_value!(Str, "20141012").to_civil_date().unwrap(),
+            civil::date(2014, 10, 12),
         );
         // from text (Strs)
         assert_eq!(
-            dicom_value!(Strs, ["20141012"]).to_naive_date().unwrap(),
-            NaiveDate::from_ymd_opt(2014, 10, 12).unwrap(),
+            dicom_value!(Strs, ["20141012"]).to_civil_date().unwrap(),
+            civil::date(2014, 10, 12),
         );
         // from bytes
         assert_eq!(
-            PrimitiveValue::from(b"20200229").to_naive_date().unwrap(),
-            NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
+            PrimitiveValue::from(b"20200229").to_civil_date().unwrap(),
+            civil::date(2020, 2, 29),
         );
         // not a date
         assert!(matches!(
-            PrimitiveValue::Str("Smith^John".to_string()).to_naive_date(),
+            PrimitiveValue::Str("Smith^John".to_string()).to_civil_date(),
             Err(ConvertValueError {
-                requested: "NaiveDate",
+                requested: "Date",
                 original: ValueType::Str,
                 // would try to parse as a date and fail
                 cause: Some(_),
@@ -1430,46 +1416,46 @@ mod tests {
     }
 
     #[test]
-    fn primitive_value_to_naive_time() {
+    fn primitive_value_to_civil_time() {
         // trivial conversion
         assert_eq!(
             PrimitiveValue::from(DicomTime::from_hms(11, 9, 26).unwrap())
-                .to_naive_time()
+                .to_civil_time()
                 .unwrap(),
-            NaiveTime::from_hms_opt(11, 9, 26).unwrap(),
+            civil::time(11, 9, 26, 0),
         );
         // from text (Str)
         assert_eq!(
-            dicom_value!(Str, "110926.3").to_naive_time().unwrap(),
-            NaiveTime::from_hms_milli_opt(11, 9, 26, 300).unwrap(),
+            dicom_value!(Str, "110926.3").to_civil_time().unwrap(),
+            civil::time(11, 9, 26, 300_000_000),
         );
         // from text with fraction of a second + padding
         assert_eq!(
-            PrimitiveValue::from("110926.38 ").to_naive_time().unwrap(),
-            NaiveTime::from_hms_milli_opt(11, 9, 26, 380).unwrap(),
+            PrimitiveValue::from("110926.38 ").to_civil_time().unwrap(),
+            civil::time(11, 9, 26, 380_000_000),
         );
         // from text (Strs)
         assert_eq!(
-            dicom_value!(Strs, ["110926.38"]).to_naive_time().unwrap(),
-            NaiveTime::from_hms_milli_opt(11, 9, 26, 380).unwrap(),
+            dicom_value!(Strs, ["110926.38"]).to_civil_time().unwrap(),
+            civil::time(11, 9, 26, 380_000_000),
         );
 
         // from text without fraction of a second (assumes 0 ms in fraction)
         assert_eq!(
-            dicom_value!(Str, "110926").to_naive_time().unwrap(),
-            NaiveTime::from_hms_opt(11, 9, 26).unwrap(),
+            dicom_value!(Str, "110926").to_civil_time().unwrap(),
+            civil::time(11, 9, 26, 0),
         );
 
         // absence of seconds is considered to be an incomplete value
-        assert!(PrimitiveValue::from("1109").to_naive_time().is_err(),);
-        assert!(dicom_value!(Strs, ["1109"]).to_naive_time().is_err());
-        assert!(dicom_value!(Strs, ["11"]).to_naive_time().is_err());
+        assert!(PrimitiveValue::from("1109").to_civil_time().is_err(),);
+        assert!(dicom_value!(Strs, ["1109"]).to_civil_time().is_err());
+        assert!(dicom_value!(Strs, ["11"]).to_civil_time().is_err());
 
         // not a time
         assert!(matches!(
-            PrimitiveValue::Str("Smith^John".to_string()).to_naive_time(),
+            PrimitiveValue::Str("Smith^John".to_string()).to_civil_time(),
             Err(ConvertValueError {
-                requested: "NaiveTime",
+                requested: "Time",
                 original: ValueType::Str,
                 ..
             })
@@ -1478,21 +1464,21 @@ mod tests {
 
     #[test]
     fn primitive_value_to_dicom_time() {
-        // from NaiveTime - results in exact DicomTime with default fraction
+        // from DicomTime - results in exact DicomTime with default fraction
         assert_eq!(
             PrimitiveValue::from(DicomTime::from_hms_micro(11, 9, 26, 0).unwrap())
                 .to_time()
                 .unwrap(),
             DicomTime::from_hms_micro(11, 9, 26, 0).unwrap(),
         );
-        // from NaiveTime with milli precision
+        // from DicomTime with milli precision
         assert_eq!(
             PrimitiveValue::from(DicomTime::from_hms_milli(11, 9, 26, 123).unwrap())
                 .to_time()
                 .unwrap(),
             DicomTime::from_hms_milli(11, 9, 26, 123).unwrap(),
         );
-        // from NaiveTime with micro precision
+        // from DicomTime with micro precision
         assert_eq!(
             PrimitiveValue::from(DicomTime::from_hms_micro(11, 9, 26, 123).unwrap())
                 .to_time()
@@ -1542,9 +1528,9 @@ mod tests {
 
     #[test]
     fn primitive_value_to_dicom_datetime() {
-        let offset = FixedOffset::east_opt(1).unwrap();
+        let offset = Offset::from_seconds(1).unwrap();
 
-        // try from chrono::DateTime<FixedOffset>
+        // with time zone
         assert_eq!(
             PrimitiveValue::from(
                 DicomDateTime::from_date_and_time_with_time_zone(
@@ -1563,7 +1549,7 @@ mod tests {
             )
             .unwrap()
         );
-        // try from chrono::NaiveDateTime
+        // without time zone
         assert_eq!(
             PrimitiveValue::from(
                 DicomDateTime::from_date_and_time(
@@ -1637,11 +1623,11 @@ mod tests {
                 DicomDateTime::from_date(DicomDate::from_y(1992).unwrap()),
                 DicomDateTime::from_date_with_time_zone(
                     DicomDate::from_ymd(1990, 10, 10).unwrap(),
-                    FixedOffset::west_opt(5 * 3600).unwrap()
+                    Offset::from_seconds(-(5 * 3600)).unwrap()
                 ),
                 DicomDateTime::from_date_with_time_zone(
                     DicomDate::from_y(1990).unwrap(),
-                    FixedOffset::east_opt(5 * 3600 + 60).unwrap()
+                    Offset::from_seconds(5 * 3600 + 60).unwrap()
                 )
             )
         );
@@ -1654,7 +1640,7 @@ mod tests {
             dicom_value!(Strs, ["20121221-", "1992-", "1990-1992", "1990+0501"])
                 .to_date_range()
                 .unwrap(),
-            DateRange::from_start(NaiveDate::from_ymd_opt(2012, 12, 21).unwrap())
+            DateRange::from_start(civil::date(2012, 12, 21))
         );
     }
 
@@ -1662,11 +1648,11 @@ mod tests {
     fn primitive_value_to_time_range() {
         assert_eq!(
             dicom_value!(Str, "-153012.123").to_time_range().unwrap(),
-            TimeRange::from_end(NaiveTime::from_hms_micro_opt(15, 30, 12, 123_999).unwrap())
+            TimeRange::from_end(civil::time(15, 30, 12, 123_999_000))
         );
         assert_eq!(
             PrimitiveValue::from(&b"1015-"[..]).to_time_range().unwrap(),
-            TimeRange::from_start(NaiveTime::from_hms_opt(10, 15, 0).unwrap())
+            TimeRange::from_start(civil::time(10, 15, 0, 0))
         );
     }
 
@@ -1677,13 +1663,10 @@ mod tests {
                 .to_datetime_range()
                 .unwrap(),
             DateTimeRange::from_start_to_end(
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2020, 2, 1).unwrap(),
-                    NaiveTime::from_hms_opt(0, 0, 0).unwrap()
-                ),
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd_opt(2021, 2, 28).unwrap(),
-                    NaiveTime::from_hms_micro_opt(15, 30, 12, 123_999).unwrap()
+                civil::DateTime::from_parts(civil::date(2020, 2, 1), civil::time(0, 0, 0, 0)),
+                civil::DateTime::from_parts(
+                    civil::date(2021, 2, 28),
+                    civil::time(15, 30, 12, 123_999_000)
                 )
             )
             .unwrap()
@@ -1696,22 +1679,17 @@ mod tests {
                 .unwrap(),
             DateTimeRange::TimeZone {
                 start: Some(
-                    Local::now()
-                        .offset()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
-                            NaiveTime::from_hms_opt(0, 0, 0).unwrap()
-                        ))
+                    civil::DateTime::from_parts(civil::date(2020, 1, 1), civil::time(0, 0, 0, 0))
+                        .to_zoned_datetime(TimeZone::fixed(ZonedDateTime::now().offset()))
                         .unwrap()
                 ),
                 end: Some(
-                    FixedOffset::east_opt(8 * 3600)
-                        .unwrap()
-                        .from_local_datetime(&NaiveDateTime::new(
-                            NaiveDate::from_ymd_opt(2030, 12, 31).unwrap(),
-                            NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
-                        ))
-                        .unwrap()
+                    civil::DateTime::from_parts(
+                        civil::date(2030, 12, 31),
+                        civil::time(23, 59, 59, 999_999_000)
+                    )
+                    .to_zoned_datetime(TimeZone::fixed(Offset::from_seconds(8 * 3600).unwrap()))
+                    .unwrap()
                 )
             }
         );

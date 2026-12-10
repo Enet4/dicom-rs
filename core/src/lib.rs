@@ -36,7 +36,7 @@ pub use header::{DataElement, DataElementHeader, Length, Tag, VR};
 pub use value::{PrimitiveValue, Value as DicomValue};
 
 // re-export crates that are part of the public API
-pub use chrono;
+pub use jiff;
 pub use smallvec;
 
 /// Helper macro for constructing a DICOM primitive value,

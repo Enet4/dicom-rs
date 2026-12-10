@@ -3,7 +3,8 @@ use crate::value::partial::{
     DateComponent, DicomDate, DicomDateTime, DicomTime, Error as PartialValuesError,
     check_component,
 };
-use chrono::{FixedOffset, NaiveDate, NaiveTime};
+use jiff::civil;
+use jiff::tz::Offset;
 use snafu::{Backtrace, OptionExt, ResultExt, Snafu};
 use std::convert::TryFrom;
 use std::ops::{Add, Mul, Sub};
@@ -50,16 +51,16 @@ pub enum Error {
         #[snafu(backtrace)]
         source: PartialValuesError,
     },
-    #[snafu(display("Seconds '{secs}' out of bounds when constructing FixedOffset"))]
+    #[snafu(display("Seconds '{secs}' out of bounds when constructing time zone offset"))]
     SecsOutOfBounds { secs: i32, backtrace: Backtrace },
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Decode a single DICOM Date (DA) into a [`chrono::NaiveDate`] value.
+/// Decode a single DICOM Date (DA) into a [`jiff::civil::Date`] value.
 /// As per standard, a full 8 byte representation (YYYYMMDD) is required,
 /// otherwise, the operation fails.
-pub fn parse_date(buf: &[u8]) -> Result<NaiveDate> {
+pub fn parse_date(buf: &[u8]) -> Result<civil::Date> {
     match buf.len() {
         4 => IncompleteValueSnafu {
             component: DateComponent::Month,
@@ -70,14 +71,16 @@ pub fn parse_date(buf: &[u8]) -> Result<NaiveDate> {
         }
         .fail(),
         len if len >= 8 => {
-            let year = read_number(&buf[0..4])?;
-            let month: u32 = read_number(&buf[4..6])?;
+            let year: i16 = read_number(&buf[0..4])?;
+            let month: u8 = read_number(&buf[4..6])?;
             check_component(DateComponent::Month, &month).context(InvalidComponentSnafu)?;
 
-            let day: u32 = read_number(&buf[6..8])?;
+            let day: u8 = read_number(&buf[6..8])?;
             check_component(DateComponent::Day, &day).context(InvalidComponentSnafu)?;
 
-            NaiveDate::from_ymd_opt(year, month, day).context(InvalidDateSnafu)
+            civil::Date::new(year, month as i8, day as i8)
+                .ok()
+                .context(InvalidDateSnafu)
         }
         _ => UnexpectedEndOfElementSnafu.fail(),
     }
@@ -186,13 +189,13 @@ pub fn parse_time_partial(buf: &[u8]) -> Result<(DicomTime, &[u8])> {
     }
 }
 
-/// Decode a single DICOM Time (TM) into a [`chrono::NaiveTime`] value.
+/// Decode a single DICOM Time (TM) into a [`jiff::civil::Time`] value.
 /// If a time component is missing, the operation fails.
 /// Presence of the second fraction component `.FFFFFF` is mandatory with at
 /// least one digit accuracy `.F` while missing digits default to zero.
 /// For Time with missing components, or if exact second fraction accuracy needs to be preserved,
 /// use [`parse_time_partial`].
-pub fn parse_time(buf: &[u8]) -> Result<(NaiveTime, &[u8])> {
+pub fn parse_time(buf: &[u8]) -> Result<(civil::Time, &[u8])> {
     // at least HHMMSS.F required
     match buf.len() {
         2 => IncompleteValueSnafu {
@@ -211,7 +214,9 @@ pub fn parse_time(buf: &[u8]) -> Result<(NaiveTime, &[u8])> {
             let second: u32 = read_number(&buf[4..6])?;
             check_component(DateComponent::Second, &second).context(InvalidComponentSnafu)?;
             Ok((
-                NaiveTime::from_hms_opt(hour, minute, second).context(InvalidTimeSnafu)?,
+                civil::Time::new(hour as i8, minute as i8, second as i8, 0)
+                    .ok()
+                    .context(InvalidTimeSnafu)?,
                 &buf[6..],
             ))
         }
@@ -240,8 +245,14 @@ pub fn parse_time(buf: &[u8]) -> Result<(NaiveTime, &[u8])> {
                 check_component(DateComponent::Fraction, &fraction)
                     .context(InvalidComponentSnafu)?;
                 Ok((
-                    NaiveTime::from_hms_micro_opt(hour, minute, second, fraction)
-                        .context(InvalidTimeSnafu)?,
+                    civil::Time::new(
+                        hour as i8,
+                        minute as i8,
+                        second as i8,
+                        (fraction * 1_000) as i32,
+                    )
+                    .ok()
+                    .context(InvalidTimeSnafu)?,
                     buf,
                 ))
             }
@@ -337,7 +348,6 @@ where
 /// ```
 /// # use dicom_core::value::deserialize::parse_datetime_partial;
 /// use dicom_core::value::{DicomDate, DicomDateTime, DicomTime, PreciseDateTime};
-/// use chrono::Datelike;
 ///
 /// let input = "20240201123456.000305";
 /// let dt = parse_datetime_partial(input.as_bytes())?;
@@ -348,10 +358,10 @@ where
 ///         DicomTime::from_hms_micro(12, 34, 56, 305).unwrap(),
 ///     )?
 /// );
-/// // reinterpret as a chrono date time (with or without time zone)
+/// // reinterpret as a jiff date time (with or without time zone)
 /// let dt: PreciseDateTime = dt.to_precise_datetime()?;
 /// // get just the date, for example
-/// let date = dt.to_naive_date();
+/// let date = dt.to_civil_date();
 /// assert_eq!(date.year(), 2024);
 /// # Ok::<_, Box<dyn std::error::Error>>(())
 /// ```
@@ -374,16 +384,20 @@ pub fn parse_datetime_partial(buf: &[u8]) -> Result<DicomDateTime> {
             match tz_sign {
                 b'+' => {
                     check_component(DateComponent::UtcEast, &s).context(InvalidComponentSnafu)?;
+                    let secs = s as i32;
                     Some(
-                        FixedOffset::east_opt(s as i32)
-                            .context(SecsOutOfBoundsSnafu { secs: s as i32 })?,
+                        Offset::from_seconds(secs)
+                            .ok()
+                            .context(SecsOutOfBoundsSnafu { secs })?,
                     )
                 }
                 b'-' => {
                     check_component(DateComponent::UtcWest, &s).context(InvalidComponentSnafu)?;
+                    let secs = -(s as i32);
                     Some(
-                        FixedOffset::west_opt(s as i32)
-                            .context(SecsOutOfBoundsSnafu { secs: s as i32 })?,
+                        Offset::from_seconds(secs)
+                            .ok()
+                            .context(SecsOutOfBoundsSnafu { secs })?,
                     )
                 }
                 c => return InvalidTimeZoneSignTokenSnafu { value: c }.fail(),
@@ -411,33 +425,18 @@ mod tests {
 
     #[test]
     fn test_parse_date() {
-        assert_eq!(
-            parse_date(b"20180101").unwrap(),
-            NaiveDate::from_ymd_opt(2018, 1, 1).unwrap()
-        );
-        assert_eq!(
-            parse_date(b"19711231").unwrap(),
-            NaiveDate::from_ymd_opt(1971, 12, 31).unwrap()
-        );
-        assert_eq!(
-            parse_date(b"20140426").unwrap(),
-            NaiveDate::from_ymd_opt(2014, 4, 26).unwrap()
-        );
+        assert_eq!(parse_date(b"20180101").unwrap(), civil::date(2018, 1, 1));
+        assert_eq!(parse_date(b"19711231").unwrap(), civil::date(1971, 12, 31));
+        assert_eq!(parse_date(b"20140426").unwrap(), civil::date(2014, 4, 26));
         assert_eq!(
             parse_date(b"20180101xxxx").unwrap(),
-            NaiveDate::from_ymd_opt(2018, 1, 1).unwrap()
+            civil::date(2018, 1, 1)
         );
-        assert_eq!(
-            parse_date(b"19000101").unwrap(),
-            NaiveDate::from_ymd_opt(1900, 1, 1).unwrap()
-        );
-        assert_eq!(
-            parse_date(b"19620728").unwrap(),
-            NaiveDate::from_ymd_opt(1962, 7, 28).unwrap()
-        );
+        assert_eq!(parse_date(b"19000101").unwrap(), civil::date(1900, 1, 1));
+        assert_eq!(parse_date(b"19620728").unwrap(), civil::date(1962, 7, 28));
         assert_eq!(
             parse_date(b"19020404-0101").unwrap(),
-            NaiveDate::from_ymd_opt(1902, 4, 4).unwrap()
+            civil::date(1902, 4, 4)
         );
 
         assert!(matches!(
@@ -600,54 +599,36 @@ mod tests {
     fn test_parse_time() {
         assert_eq!(
             parse_time(b"100000.1").unwrap(),
-            (
-                NaiveTime::from_hms_micro_opt(10, 0, 0, 100_000).unwrap(),
-                &[][..]
-            )
+            (civil::time(10, 0, 0, 100_000_000), &[][..])
         );
         assert_eq!(
             parse_time(b"235959.0123").unwrap(),
-            (
-                NaiveTime::from_hms_micro_opt(23, 59, 59, 12_300).unwrap(),
-                &[][..]
-            )
+            (civil::time(23, 59, 59, 12_300_000), &[][..])
         );
         // only parses 6 digit precision as in DICOM standard
         assert_eq!(
             parse_time(b"235959.1234567").unwrap(),
-            (
-                NaiveTime::from_hms_micro_opt(23, 59, 59, 123_456).unwrap(),
-                &b"7"[..]
-            )
+            (civil::time(23, 59, 59, 123_456_000), &b"7"[..])
         );
         assert_eq!(
             parse_time(b"235959.123456+0100").unwrap(),
-            (
-                NaiveTime::from_hms_micro_opt(23, 59, 59, 123_456).unwrap(),
-                &b"+0100"[..]
-            )
+            (civil::time(23, 59, 59, 123_456_000), &b"+0100"[..])
         );
         assert_eq!(
             parse_time(b"235959.1-0100").unwrap(),
-            (
-                NaiveTime::from_hms_micro_opt(23, 59, 59, 100_000).unwrap(),
-                &b"-0100"[..]
-            )
+            (civil::time(23, 59, 59, 100_000_000), &b"-0100"[..])
         );
         assert_eq!(
             parse_time(b"235959.12345+0100").unwrap(),
-            (
-                NaiveTime::from_hms_micro_opt(23, 59, 59, 123_450).unwrap(),
-                &b"+0100"[..]
-            )
+            (civil::time(23, 59, 59, 123_450_000), &b"+0100"[..])
         );
         assert_eq!(
             parse_time(b"153011").unwrap(),
-            (NaiveTime::from_hms_opt(15, 30, 11).unwrap(), &b""[..])
+            (civil::time(15, 30, 11, 0), &b""[..])
         );
         assert_eq!(
             parse_time(b"000000.000000").unwrap(),
-            (NaiveTime::from_hms_opt(0, 0, 0).unwrap(), &[][..])
+            (civil::time(0, 0, 0, 0), &[][..])
         );
         assert!(matches!(
             parse_time(b"23"),
@@ -797,7 +778,7 @@ mod tests {
             DicomDateTime::from_date_and_time_with_time_zone(
                 DicomDate::from_ymd(2017, 11, 30).unwrap(),
                 DicomTime::from_hmsf(10, 10, 10, 204, 3).unwrap(),
-                FixedOffset::east_opt(5 * 3600 + 35 * 60).unwrap()
+                Offset::from_seconds(5 * 3600 + 35 * 60).unwrap()
             )
             .unwrap()
         );
@@ -806,7 +787,7 @@ mod tests {
             DicomDateTime::from_date_and_time_with_time_zone(
                 DicomDate::from_ymd(2017, 11, 30).unwrap(),
                 DicomTime::from_hms(10, 10, 10).unwrap(),
-                FixedOffset::east_opt(5 * 3600 + 35 * 60).unwrap()
+                Offset::from_seconds(5 * 3600 + 35 * 60).unwrap()
             )
             .unwrap()
         );
@@ -815,7 +796,7 @@ mod tests {
             DicomDateTime::from_date_and_time_with_time_zone(
                 DicomDate::from_ymd(2017, 11, 30).unwrap(),
                 DicomTime::from_h(10).unwrap(),
-                FixedOffset::east_opt(5 * 3600 + 35 * 60).unwrap()
+                Offset::from_seconds(5 * 3600 + 35 * 60).unwrap()
             )
             .unwrap()
         );
@@ -823,21 +804,21 @@ mod tests {
             parse_datetime_partial(b"20171130-0135").unwrap(),
             DicomDateTime::from_date_with_time_zone(
                 DicomDate::from_ymd(2017, 11, 30).unwrap(),
-                FixedOffset::west_opt(3600 + 35 * 60).unwrap()
+                Offset::from_seconds(-(3600 + 35 * 60)).unwrap()
             )
         );
         assert_eq!(
             parse_datetime_partial(b"201711-0135").unwrap(),
             DicomDateTime::from_date_with_time_zone(
                 DicomDate::from_ym(2017, 11).unwrap(),
-                FixedOffset::west_opt(3600 + 35 * 60).unwrap()
+                Offset::from_seconds(-(3600 + 35 * 60)).unwrap()
             )
         );
         assert_eq!(
             parse_datetime_partial(b"2017-0135").unwrap(),
             DicomDateTime::from_date_with_time_zone(
                 DicomDate::from_y(2017).unwrap(),
-                FixedOffset::west_opt(3600 + 35 * 60).unwrap()
+                Offset::from_seconds(-(3600 + 35 * 60)).unwrap()
             )
         );
 

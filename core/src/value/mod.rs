@@ -1322,8 +1322,8 @@ mod tests {
         assert_eq!(
             range_value.to_date_range().unwrap(),
             DateRange::from_start_to_end(
-                expected_dates[0].to_naive_date().unwrap(),
-                expected_dates[1].to_naive_date().unwrap()
+                expected_dates[0].to_civil_date().unwrap(),
+                expected_dates[1].to_civil_date().unwrap()
             )
             .unwrap()
         );
