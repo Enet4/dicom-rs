@@ -36,6 +36,8 @@ pub use header::{DataElement, DataElementHeader, Length, Tag, VR};
 pub use value::{PrimitiveValue, Value as DicomValue};
 
 // re-export crates that are part of the public API
+#[cfg(feature = "chrono")]
+pub use chrono;
 pub use jiff;
 pub use smallvec;
 

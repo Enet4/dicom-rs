@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::value::{ConvertValueError, deserialize, range};
+#[cfg(feature = "chrono")]
+use chrono::{NaiveDate, NaiveTime};
 use jiff::civil;
 
 impl PrimitiveValue {
@@ -97,6 +99,68 @@ impl PrimitiveValue {
                 cause: None,
             }),
         }
+    }
+
+    /// Retrieve a single [`chrono::NaiveDate`] from this value.
+    ///
+    /// Please note, that this is a shortcut to obtain a usable date from a primitive value.
+    /// As per standard, the stored value might not be precise. It is highly recommended to
+    /// use [`to_date`] as the only way to obtain dates.
+    ///
+    /// If the value is already represented as a precise [`DicomDate`], it is converted
+    ///  to a [`NaiveDate`] value. It fails for imprecise values.
+    /// If the value is a string or sequence of strings,
+    /// the first string is decoded to obtain a date, potentially failing if the
+    /// string does not represent a valid date.
+    /// If the value is a sequence of U8 bytes, the bytes are
+    /// first interpreted as an ASCII character string.
+    ///
+    /// Users are advised that this method is DICOM compliant and a full
+    /// date representation of YYYYMMDD is required. Otherwise, the operation fails.
+    ///
+    /// Partial precision dates are handled by [`DicomDate`], which can be retrieved
+    /// by [`to_date`].
+    ///
+    /// [`to_date`]: Self::to_date
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use dicom_core::value::{C, PrimitiveValue, DicomDate};
+    /// # use smallvec::smallvec;
+    /// # use chrono::NaiveDate;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::Date(smallvec![
+    ///         DicomDate::from_ymd(2014, 10, 12)?,
+    ///     ])
+    ///     .to_naive_date().ok(),
+    ///     Some(NaiveDate::from_ymd(2014, 10, 12)),
+    /// );
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::Strs(smallvec![
+    ///         "20141012".to_string(),
+    ///     ])
+    ///     .to_naive_date().ok(),
+    ///     Some(NaiveDate::from_ymd(2014, 10, 12)),
+    /// );
+    ///
+    /// assert!(
+    ///     PrimitiveValue::Str("201410".to_string())
+    ///     .to_naive_date().is_err()
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_date(&self) -> Result<NaiveDate, ConvertValueError> {
+        let date = self.to_civil_date()?;
+        Ok(
+            NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
+                .expect("jiff dates are within the range of chrono dates"),
+        )
     }
 
     /// Retrieve the full sequence of [`jiff::civil::Date`]s from this value.
@@ -199,6 +263,70 @@ impl PrimitiveValue {
                 cause: None,
             }),
         }
+    }
+
+    /// Retrieve the full sequence of [`chrono::NaiveDate`]s from this value.
+    ///
+    /// Please note, that this is a shortcut to obtain usable dates from a primitive value.
+    /// As per standard, the stored values might not be precise. It is highly recommended to
+    /// use [`to_multi_date`] as the only way to obtain dates.
+    ///
+    /// If the value is already represented as a sequence of precise [`DicomDate`] values,
+    /// it is converted. It fails for imprecise values.
+    /// If the value is a string or sequence of strings,
+    /// the strings are decoded to obtain a date, potentially failing if
+    /// any of the strings does not represent a valid date.
+    /// If the value is a sequence of [`U8`] bytes, the bytes are
+    /// first interpreted as an ASCII character string,
+    /// then as a backslash-separated list of dates.
+    ///
+    /// Users are advised that this method is DICOM compliant and a full
+    /// date representation of YYYYMMDD is required. Otherwise, the operation fails.
+    ///
+    /// Partial precision dates are handled by [`DicomDate`], which can be retrieved
+    /// by [`to_multi_date`].
+    ///
+    /// [`U8`]: Self::U8
+    /// [`to_multi_date`]: Self::to_multi_date
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use dicom_core::value::{C, PrimitiveValue, DicomDate};
+    /// # use smallvec::smallvec;
+    /// # use chrono::NaiveDate;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::Date(smallvec![
+    ///         DicomDate::from_ymd(2014, 10, 12)?,
+    ///     ]).to_multi_naive_date().ok(),
+    ///     Some(vec![NaiveDate::from_ymd(2014, 10, 12)]),
+    /// );
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::Strs(smallvec![
+    ///         "20141012".to_string(),
+    ///         "20200828".to_string(),
+    ///     ]).to_multi_naive_date().ok(),
+    ///     Some(vec![
+    ///         NaiveDate::from_ymd(2014, 10, 12),
+    ///         NaiveDate::from_ymd(2020, 8, 28),
+    ///     ]),
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "chrono")]
+    pub fn to_multi_naive_date(&self) -> Result<Vec<NaiveDate>, ConvertValueError> {
+        Ok(self
+            .to_multi_civil_date()?
+            .into_iter()
+            .map(|date| {
+                NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
+                    .expect("jiff dates are within the range of chrono dates")
+            })
+            .collect())
     }
 
     /// Retrieve a single [`DicomDate`] from this value.
@@ -461,6 +589,62 @@ impl PrimitiveValue {
         }
     }
 
+    /// Retrieve a single [`chrono::NaiveTime`] from this value.
+    ///
+    /// Please note, that this is a shortcut to obtain a usable time from a primitive value.
+    /// As per standard, the stored value might not be precise. It is highly recommended to
+    /// use [`Self::to_time`] as the only way to obtain times.
+    ///
+    /// If the value is represented as a precise [`DicomTime`],
+    /// it is converted to a [`NaiveTime`].
+    /// It fails for imprecise values,
+    /// as in, those which do not specify up to at least the seconds.
+    /// If the value is a string or sequence of strings,
+    /// the first string is decoded to obtain a time, potentially failing if the
+    /// string does not represent a valid time.
+    /// If the value is a sequence of [`U8`] bytes, the bytes are
+    /// first interpreted as an ASCII character string.
+    /// Otherwise, the operation fails.
+    ///
+    /// Partial precision times are handled by [`DicomTime`],
+    /// which can be retrieved by [`to_time`].
+    ///
+    /// [`U8`]: Self::U8
+    /// [`to_time`]: Self::to_time
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use dicom_core::value::{C, PrimitiveValue, DicomTime};
+    /// # use smallvec::smallvec;
+    /// # use chrono::NaiveTime;
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::from(DicomTime::from_hms(11, 2, 45)?).to_naive_time().ok(),
+    ///     Some(NaiveTime::from_hms(11, 2, 45)),
+    /// );
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::from("110245.78").to_naive_time().ok(),
+    ///     Some(NaiveTime::from_hms_milli(11, 2, 45, 780)),
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_time(&self) -> Result<NaiveTime, ConvertValueError> {
+        let time = self.to_civil_time()?;
+        Ok(NaiveTime::from_hms_nano_opt(
+            time.hour() as u32,
+            time.minute() as u32,
+            time.second() as u32,
+            time.subsec_nanosecond() as u32,
+        )
+        .expect("jiff times are valid chrono times"))
+    }
+
     /// Retrieve the full sequence of [`jiff::civil::Time`]s from this value.
     ///
     /// Please note, that this is a shortcut to obtain a usable time from a primitive value.
@@ -470,15 +654,15 @@ impl PrimitiveValue {
     /// If the value is already represented as a sequence of precise [`DicomTime`] values,
     /// it is converted to a sequence of [`jiff::civil::Time`] values. It fails for imprecise values.
     /// If the value is a string or sequence of strings,
-    /// the strings are decoded to obtain a date, potentially failing if
-    /// any of the strings does not represent a valid date.
+    /// the strings are decoded to obtain a time, potentially failing if
+    /// any of the strings does not represent a valid time.
     /// If the value is a sequence of [`U8`] bytes, the bytes are
     /// first interpreted as an ASCII character string,
     /// then as a backslash-separated list of times.
     /// Otherwise, the operation fails.
     ///
-    /// Users are advised that this method requires at least 1 out of 6 digits of the second
-    /// fraction `.F` to be present. Otherwise, the operation fails.
+    /// Users are advised that this method requires the seconds to be present.
+    /// Otherwise, the operation fails.
     ///
     /// Partial precision times are handled by [`DicomTime`],
     /// which can be retrieved by [`to_multi_time`].
@@ -564,6 +748,75 @@ impl PrimitiveValue {
                 cause: None,
             }),
         }
+    }
+
+    /// Retrieve the full sequence of [`chrono::NaiveTime`]s from this value.
+    ///
+    /// Please note, that this is a shortcut to obtain a usable time from a primitive value.
+    /// As per standard, the stored values might not be precise. It is highly recommended to
+    /// use [`to_multi_time`] as the only way to obtain times.
+    ///
+    /// If the value is already represented as a sequence of precise [`DicomTime`] values,
+    /// it is converted to a sequence of [`NaiveTime`] values. It fails for imprecise values.
+    /// If the value is a string or sequence of strings,
+    /// the strings are decoded to obtain a time, potentially failing if
+    /// any of the strings does not represent a valid time.
+    /// If the value is a sequence of [`U8`] bytes, the bytes are
+    /// first interpreted as an ASCII character string,
+    /// then as a backslash-separated list of times.
+    /// Otherwise, the operation fails.
+    ///
+    /// Users are advised that this method requires the seconds to be present.
+    /// Otherwise, the operation fails.
+    ///
+    /// Partial precision times are handled by [`DicomTime`],
+    /// which can be retrieved by [`to_multi_time`].
+    ///
+    /// [`to_multi_time`]: Self::to_multi_time
+    /// [`U8`]: Self::U8
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use dicom_core::value::{C, PrimitiveValue, DicomTime};
+    /// # use smallvec::smallvec;
+    /// # use chrono::NaiveTime;
+    /// # use std::error::Error;
+    /// # fn main() -> Result<(), Box<dyn Error>> {
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::from(DicomTime::from_hms(22, 58, 2)?).to_multi_naive_time().ok(),
+    ///     Some(vec![NaiveTime::from_hms(22, 58, 2)]),
+    /// );
+    ///
+    /// assert_eq!(
+    ///     PrimitiveValue::Strs(smallvec![
+    ///         "225802.1".to_string(),
+    ///         "225916.742388".to_string(),
+    ///     ]).to_multi_naive_time().ok(),
+    ///     Some(vec![
+    ///         NaiveTime::from_hms_micro(22, 58, 2, 100_000),
+    ///         NaiveTime::from_hms_micro(22, 59, 16, 742_388),
+    ///     ]),
+    /// );
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(feature = "chrono")]
+    pub fn to_multi_naive_time(&self) -> Result<Vec<NaiveTime>, ConvertValueError> {
+        Ok(self
+            .to_multi_civil_time()?
+            .into_iter()
+            .map(|time| {
+                NaiveTime::from_hms_nano_opt(
+                    time.hour() as u32,
+                    time.minute() as u32,
+                    time.second() as u32,
+                    time.subsec_nanosecond() as u32,
+                )
+                .expect("jiff times are valid chrono times")
+            })
+            .collect())
     }
 
     /// Retrieve a single [`DicomTime`] from this value.
@@ -783,7 +1036,7 @@ impl PrimitiveValue {
     /// first interpreted as an ASCII character string.
     ///
     /// Unlike [`jiff::civil::DateTime`] or [`jiff::ZonedDateTime`], [`DicomDateTime`] allows for missing date or time components.
-    /// [`DicomDateTime`] implements [`AsRange`] trait, so specific [`PreciseDateTime`] values can be retrieved.
+    /// [`DicomDateTime`] implements [`AsRange`] trait, so specific [`PreciseDateTime`](crate::value::PreciseDateTime) values can be retrieved.
     ///
     /// - [`AsRange::exact`]
     /// - [`AsRange::earliest`]

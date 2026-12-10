@@ -370,6 +370,19 @@ impl DicomDate {
     pub fn to_civil_date(self) -> Result<civil::Date> {
         self.exact()
     }
+
+    /// Retrieves a [`chrono::NaiveDate`]
+    /// if the value is precise up to the day of the month.
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_date(self) -> Result<chrono::NaiveDate> {
+        let date = self.to_civil_date()?;
+        Ok(chrono::NaiveDate::from_ymd_opt(
+            date.year().into(),
+            date.month() as u32,
+            date.day() as u32,
+        )
+        .expect("jiff dates are within the range of chrono dates"))
+    }
 }
 
 impl DicomTime {
@@ -383,6 +396,22 @@ impl DicomTime {
         } else {
             ImpreciseValueSnafu.fail()
         }
+    }
+
+    /// Retrieves a [`chrono::NaiveTime`]
+    /// if the value is precise up to the second.
+    ///
+    /// Missing second fraction defaults to zero.
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_time(self) -> Result<chrono::NaiveTime> {
+        let time = self.to_civil_time()?;
+        Ok(chrono::NaiveTime::from_hms_nano_opt(
+            time.hour() as u32,
+            time.minute() as u32,
+            time.second() as u32,
+            time.subsec_nanosecond() as u32,
+        )
+        .expect("jiff times are valid chrono times"))
     }
 }
 

@@ -1,6 +1,8 @@
 //! Handling of partial precision of Date, Time and DateTime values.
 
 use crate::value::AsRange;
+#[cfg(feature = "chrono")]
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use jiff::civil;
 use jiff::tz::Offset;
 use jiff::{Timestamp, ZonedDateTime};
@@ -366,6 +368,26 @@ impl TryFrom<&civil::Date> for DicomDate {
     }
 }
 
+#[cfg(feature = "chrono")]
+impl TryFrom<&NaiveDate> for DicomDate {
+    type Error = Error;
+    fn try_from(date: &NaiveDate) -> Result<Self> {
+        let year: u16 = date.year().try_into().with_context(|_| ConversionSnafu {
+            value: date.year().to_string(),
+            component: DateComponent::Year,
+        })?;
+        let month: u8 = date.month().try_into().with_context(|_| ConversionSnafu {
+            value: date.month().to_string(),
+            component: DateComponent::Month,
+        })?;
+        let day: u8 = date.day().try_into().with_context(|_| ConversionSnafu {
+            value: date.day().to_string(),
+            component: DateComponent::Day,
+        })?;
+        DicomDate::from_ymd(year, month, day)
+    }
+}
+
 impl fmt::Display for DicomDate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -663,6 +685,34 @@ impl TryFrom<&civil::Time> for DicomTime {
     }
 }
 
+#[cfg(feature = "chrono")]
+impl TryFrom<&NaiveTime> for DicomTime {
+    type Error = Error;
+    fn try_from(time: &NaiveTime) -> Result<Self> {
+        let hour: u8 = time.hour().try_into().with_context(|_| ConversionSnafu {
+            value: time.hour().to_string(),
+            component: DateComponent::Hour,
+        })?;
+        let minute: u8 = time.minute().try_into().with_context(|_| ConversionSnafu {
+            value: time.minute().to_string(),
+            component: DateComponent::Minute,
+        })?;
+        let second: u8 = time.second().try_into().with_context(|_| ConversionSnafu {
+            value: time.second().to_string(),
+            component: DateComponent::Second,
+        })?;
+        let microsecond = time.nanosecond() / 1000;
+        // leap second correction: convert (59, 1_000_000 + x) to (60, x)
+        let (second, microsecond) = if microsecond >= 1_000_000 && second == 59 {
+            (60, microsecond - 1_000_000)
+        } else {
+            (second, microsecond)
+        };
+
+        DicomTime::from_hms_micro(hour, minute, second, microsecond)
+    }
+}
+
 impl std::str::FromStr for DicomTime {
     type Err = crate::value::DeserializeError;
 
@@ -819,6 +869,30 @@ impl TryFrom<&ZonedDateTime> for DicomDateTime {
 impl TryFrom<&civil::DateTime> for DicomDateTime {
     type Error = Error;
     fn try_from(dt: &civil::DateTime) -> Result<Self> {
+        DicomDateTime::from_date_and_time(
+            DicomDate::try_from(&dt.date())?,
+            DicomTime::try_from(&dt.time())?,
+        )
+    }
+}
+
+#[cfg(feature = "chrono")]
+impl TryFrom<&DateTime<FixedOffset>> for DicomDateTime {
+    type Error = Error;
+    fn try_from(dt: &DateTime<FixedOffset>) -> Result<Self> {
+        DicomDateTime::from_date_and_time_with_time_zone(
+            DicomDate::try_from(&dt.date_naive())?,
+            DicomTime::try_from(&dt.time())?,
+            Offset::from_seconds(dt.offset().local_minus_utc())
+                .expect("chrono offsets are within the range of jiff offsets"),
+        )
+    }
+}
+
+#[cfg(feature = "chrono")]
+impl TryFrom<&NaiveDateTime> for DicomDateTime {
+    type Error = Error;
+    fn try_from(dt: &NaiveDateTime) -> Result<Self> {
         DicomDateTime::from_date_and_time(
             DicomDate::try_from(&dt.date())?,
             DicomTime::try_from(&dt.time())?,
@@ -1029,6 +1103,29 @@ impl PreciseDateTime {
         }
     }
 
+    /// Moves out a [`NaiveDateTime`]
+    /// only if the result is time-zone naive.
+    #[cfg(feature = "chrono")]
+    pub fn into_naive_datetime(self) -> Option<NaiveDateTime> {
+        self.into_civil_datetime().map(|dt| {
+            NaiveDateTime::new(
+                NaiveDate::from_ymd_opt(
+                    dt.date().year().into(),
+                    dt.date().month() as u32,
+                    dt.date().day() as u32,
+                )
+                .expect("jiff dates are within the range of chrono dates"),
+                NaiveTime::from_hms_nano_opt(
+                    dt.time().hour() as u32,
+                    dt.time().minute() as u32,
+                    dt.time().second() as u32,
+                    dt.time().subsec_nanosecond() as u32,
+                )
+                .expect("jiff times are valid chrono times"),
+            )
+        })
+    }
+
     /// Retrieves the time-zone naive (civil) date component
     /// of the precise date-time value.
     ///
@@ -1041,12 +1138,37 @@ impl PreciseDateTime {
         }
     }
 
+    /// Retrieves the time-zone naive date component
+    /// of the precise date-time value.
+    ///
+    /// For time-zone aware values,
+    /// this is the date in the value's own time zone offset.
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_date(&self) -> NaiveDate {
+        let date = self.to_civil_date();
+        NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
+            .expect("jiff dates are within the range of chrono dates")
+    }
+
     /// Retrieves the time component of the precise date-time value.
     pub fn to_civil_time(&self) -> civil::Time {
         match self {
             PreciseDateTime::Naive(value) => value.time(),
             PreciseDateTime::TimeZone(value) => value.time(),
         }
+    }
+
+    /// Retrieves the time component of the precise date-time value.
+    #[cfg(feature = "chrono")]
+    pub fn to_naive_time(&self) -> NaiveTime {
+        let time = self.to_civil_time();
+        NaiveTime::from_hms_nano_opt(
+            time.hour() as u32,
+            time.minute() as u32,
+            time.second() as u32,
+            time.subsec_nanosecond() as u32,
+        )
+        .expect("jiff times are valid chrono times")
     }
 
     /// Returns `true` if the result is time-zone aware.
@@ -1632,6 +1754,117 @@ mod tests {
             )
             .unwrap()
             .is_precise()
+        );
+    }
+
+    #[cfg(feature = "chrono")]
+    #[test]
+    fn test_chrono_conversions() {
+        use crate::value::PrimitiveValue;
+        use chrono::{FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone as _};
+
+        // year out of DICOM range
+        assert!(matches!(
+            DicomDate::try_from(&NaiveDate::from_ymd_opt(10_000, 2, 28).unwrap()),
+            Err(Error::InvalidComponent {
+                component: DateComponent::Year,
+                ..
+            })
+        ));
+        assert!(matches!(
+            DicomDate::try_from(&NaiveDate::from_ymd_opt(-1, 2, 28).unwrap()),
+            Err(Error::Conversion {
+                component: DateComponent::Year,
+                ..
+            })
+        ));
+
+        // leap second from chrono NaiveTime is admitted
+        assert_eq!(
+            DicomTime::try_from(&NaiveTime::from_hms_micro_opt(16, 31, 59, 1_000_000).unwrap())
+                .unwrap()
+                .to_encoded(),
+            "163160.000000",
+        );
+        assert_eq!(
+            DicomTime::try_from(&NaiveTime::from_hms_micro_opt(16, 31, 59, 1_012_345).unwrap())
+                .unwrap()
+                .to_encoded(),
+            "163160.012345",
+        );
+
+        assert_eq!(
+            DicomDateTime::try_from(&NaiveDateTime::new(
+                NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
+                NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap()
+            ))
+            .unwrap(),
+            DicomDateTime {
+                date: DicomDate::from_ymd(2020, 2, 29).unwrap(),
+                time: Some(DicomTime::from_hms_micro(23, 59, 59, 999_999).unwrap()),
+                time_zone: None
+            }
+        );
+
+        // leap second with a time zone offset
+        assert_eq!(
+            DicomDateTime::try_from(
+                &FixedOffset::east_opt(3600)
+                    .unwrap()
+                    .from_local_datetime(&NaiveDateTime::new(
+                        NaiveDate::from_ymd_opt(2023, 12, 31).unwrap(),
+                        NaiveTime::from_hms_micro_opt(23, 59, 59, 1_000_000).unwrap()
+                    ))
+                    .unwrap()
+            )
+            .unwrap(),
+            DicomDateTime {
+                date: DicomDate::from_ymd(2023, 12, 31).unwrap(),
+                time: Some(DicomTime::from_hms_micro(23, 59, 60, 0).unwrap()),
+                time_zone: Some(Offset::from_seconds(3600).unwrap())
+            }
+        );
+
+        // conversions into chrono types
+        assert_eq!(
+            PrimitiveValue::from("20200229").to_naive_date().unwrap(),
+            NaiveDate::from_ymd_opt(2020, 2, 29).unwrap()
+        );
+        assert_eq!(
+            PrimitiveValue::from("235959.123456")
+                .to_naive_time()
+                .unwrap(),
+            NaiveTime::from_hms_micro_opt(23, 59, 59, 123_456).unwrap()
+        );
+        assert_eq!(
+            DicomDate::from_ymd(2020, 2, 29)
+                .unwrap()
+                .to_naive_date()
+                .unwrap(),
+            NaiveDate::from_ymd_opt(2020, 2, 29).unwrap()
+        );
+        assert_eq!(
+            DicomTime::from_hms_micro(23, 59, 59, 123_456)
+                .unwrap()
+                .to_naive_time()
+                .unwrap(),
+            NaiveTime::from_hms_micro_opt(23, 59, 59, 123_456).unwrap()
+        );
+        let precise = PreciseDateTime::Naive(civil::datetime(2020, 2, 29, 23, 59, 59, 123_456_000));
+        assert_eq!(
+            precise.to_naive_date(),
+            NaiveDate::from_ymd_opt(2020, 2, 29).unwrap()
+        );
+        assert_eq!(
+            precise.to_naive_time(),
+            NaiveTime::from_hms_micro_opt(23, 59, 59, 123_456).unwrap()
+        );
+        assert_eq!(
+            precise.into_naive_datetime(),
+            Some(NaiveDateTime::new(
+                NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(),
+                NaiveTime::from_hms_micro_opt(23, 59, 59, 123_456).unwrap()
+            ))
         );
     }
 }
