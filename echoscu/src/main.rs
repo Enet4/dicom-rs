@@ -1,10 +1,11 @@
 use clap::Parser;
-use dicom_app_common::{ConnectionOptions, parse_duration_sec};
+use dicom_app_common::{ConnectionOptions, TlsOptions, parse_duration_sec};
 use dicom_core::{DataElement, VR, dicom_value};
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::{StandardDataDictionary, mem::InMemDicomObject};
 use dicom_ul::{
-    association::client::ClientAssociationOptions,
+    ClientAssociation,
+    association::{CloseSocket, client::ClientAssociationOptions},
     pdu::{self, PDataValueType, Pdu},
 };
 use pdu::PDataValue;
@@ -42,6 +43,8 @@ struct App {
     connect_timeout: Option<Duration>,
     #[command(flatten, next_help_heading = "Connection Options")]
     connection: ConnectionOptions,
+    #[command(flatten, next_help_heading = "TLS Options")]
+    tls: TlsOptions,
 }
 
 fn main() {
@@ -60,6 +63,7 @@ fn run() -> Result<(), Whatever> {
         calling_ae_title,
         connect_timeout,
         connection,
+        tls,
     } = App::parse();
 
     tracing::subscriber::set_global_default(
@@ -72,9 +76,33 @@ fn run() -> Result<(), Whatever> {
         eprintln!("[ERROR] {}", snafu::Report::from_error(e));
     });
 
+    let tls_enabled = tls.enabled;
+    #[cfg(not(feature = "tls"))]
+    if tls_enabled {
+        whatever!(
+            "TLS error: {}",
+            dicom_app_common::TlsError::TlsSupportNotAvailable
+        );
+    }
+
+    #[cfg(feature = "tls")]
+    let config = if tls_enabled {
+        Some(tls.client_config().whatever_context("Tls error")?)
+    } else {
+        None
+    };
+
     let mut association_opt = ClientAssociationOptions::new()
         .with_abstract_syntax("1.2.840.10008.1.1")
         .calling_ae_title(calling_ae_title);
+
+    #[cfg(feature = "tls")]
+    if let Some(tls_options) = config {
+        association_opt = association_opt
+            .server_name("localhost")
+            .tls_config(tls_options);
+    }
+
     if let Some(called_ae_title) = called_ae_title {
         association_opt = association_opt.called_ae_title(called_ae_title);
     }
@@ -87,10 +115,35 @@ fn run() -> Result<(), Whatever> {
     if let Some(timeout) = connect_timeout {
         association_opt = association_opt.connection_timeout(timeout);
     }
-    let mut association = association_opt
+
+    #[cfg(feature = "tls")]
+    if tls_enabled {
+        let association = association_opt
+            .establish_with_tls(&addr)
+            .whatever_context("Could not establish TLS association with SCP")?;
+
+        echo(association, verbose, message_id, &addr)?;
+
+        return Ok(());
+    }
+    let association = association_opt
         .establish_with(&addr)
         .whatever_context("Could not establish association with SCP")?;
 
+    echo(association, verbose, message_id, &addr)?;
+
+    Ok(())
+}
+
+fn echo<S>(
+    mut association: ClientAssociation<S>,
+    verbose: bool,
+    message_id: u16,
+    addr: &str,
+) -> Result<(), Whatever>
+where
+    S: CloseSocket + std::io::Read + std::io::Write,
+{
     let pc = association
         .presentation_contexts()
         .first()
