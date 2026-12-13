@@ -1,5 +1,5 @@
 use clap::Parser;
-use dicom_app_common::{ConnectionOptions, parse_duration_sec};
+use dicom_app_common::{ConnectionOptions, TlsOptions, parse_duration_sec};
 use dicom_core::{DataElement, VR, dicom_value};
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::{StandardDataDictionary, mem::InMemDicomObject};
@@ -42,6 +42,9 @@ struct App {
     connect_timeout: Option<Duration>,
     #[command(flatten, next_help_heading = "Connection Options")]
     connection: ConnectionOptions,
+    // #[cfg(feature = "tls")]
+    #[command(flatten, next_help_heading = "TLS Options")]
+    tls: TlsOptions,
 }
 
 fn main() {
@@ -60,6 +63,7 @@ fn run() -> Result<(), Whatever> {
         calling_ae_title,
         connect_timeout,
         connection,
+        tls,
     } = App::parse();
 
     tracing::subscriber::set_global_default(
@@ -72,9 +76,33 @@ fn run() -> Result<(), Whatever> {
         eprintln!("[ERROR] {}", snafu::Report::from_error(e));
     });
 
+    let tls_enabled = tls.enabled;
+    #[cfg(not(feature = "tls"))]
+    if tls_enabled {
+        whatever!(
+            "TLS error: {}",
+            dicom_app_common::TlsError::TlsSupportNotAvailable
+        );
+    }
+
+    #[cfg(feature = "tls")]
+    let config = if tls_enabled {
+        Some(tls.client_config().whatever_context("Tls error")?)
+    } else {
+        None
+    };
+
     let mut association_opt = ClientAssociationOptions::new()
         .with_abstract_syntax("1.2.840.10008.1.1")
         .calling_ae_title(calling_ae_title);
+
+    #[cfg(feature = "tls")]
+    if let Some(tls_options) = config {
+        association_opt = association_opt
+            .server_name("localhost")
+            .tls_config(tls_options);
+    }
+
     if let Some(called_ae_title) = called_ae_title {
         association_opt = association_opt.called_ae_title(called_ae_title);
     }
