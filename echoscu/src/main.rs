@@ -4,7 +4,8 @@ use dicom_core::{DataElement, VR, dicom_value};
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::{StandardDataDictionary, mem::InMemDicomObject};
 use dicom_ul::{
-    association::client::ClientAssociationOptions,
+    ClientAssociation,
+    association::{CloseSocket, client::ClientAssociationOptions},
     pdu::{self, PDataValueType, Pdu},
 };
 use pdu::PDataValue;
@@ -118,122 +119,32 @@ fn run() -> Result<(), Whatever> {
 
     #[cfg(feature = "tls")]
     if tls_enabled {
-        let mut association = association_opt
+        let association = association_opt
             .establish_with_tls(&addr)
             .whatever_context("Could not establish TLS association with SCP")?;
 
-        let pc = association
-            .presentation_contexts()
-            .first()
-            .whatever_context("No presentation context accepted")?
-            .clone();
-
-        if verbose {
-            debug!("Association with {} successful", addr);
-        }
-
-        // commands are always in implicit VR LE
-        let ts = dicom_transfer_syntax_registry::entries::IMPLICIT_VR_LITTLE_ENDIAN.erased();
-
-        let obj = create_echo_command(message_id);
-
-        let mut data = Vec::new();
-
-        obj.write_dataset_with_ts(&mut data, &ts)
-            .whatever_context("Failed to construct C-ECHO request")?;
-
-        association
-            .send(&Pdu::PData {
-                data: vec![PDataValue {
-                    presentation_context_id: pc.id,
-                    value_type: PDataValueType::Command,
-                    is_last: true,
-                    data,
-                }],
-            })
-            .whatever_context("Failed to send C-ECHO request")?;
-
-        if verbose {
-            debug!(
-                "Echo message sent (msg id {}), awaiting reply...",
-                message_id
-            );
-        }
-
-        let pdu = association
-            .receive()
-            .whatever_context("Could not receive response from SCP")?;
-
-        match pdu {
-            Pdu::PData { data } => {
-                let data_value = &data[0];
-                let v = &data_value.data;
-
-                let obj = InMemDicomObject::read_dataset_with_ts(v.as_slice(), &ts)
-                    .whatever_context("Failed to read response dataset from SCP")?;
-                if verbose {
-                    dicom_dump::dump_object(&obj)
-                        .whatever_context("Failed to output DICOM response")?;
-                }
-
-                // check status
-                let status = obj
-                    .element(tags::STATUS)
-                    .whatever_context("Missing Status code in response")?
-                    .to_int::<u16>()
-                    .whatever_context("Status code in response is not a valid integer")?;
-                if verbose {
-                    debug!("Status: {:04X}H", status);
-                }
-                match status {
-                    // Success
-                    0 => {
-                        if verbose {
-                            info!("✓ C-ECHO successful");
-                        }
-                    }
-                    // Warning
-                    1 | 0x0107 | 0x0116 | 0xB000..=0xBFFF => {
-                        warn!("Possible issue in C-ECHO (status code {:04X}H)", status);
-                    }
-                    0xFF00 | 0xFF01 => {
-                        warn!(
-                            "Possible issue in C-ECHO: status is pending (status code {:04X}H)",
-                            status
-                        );
-                    }
-                    0xFE00 => {
-                        warn!("Operation cancelled");
-                    }
-                    _ => {
-                        error!("C-ECHO failed (status code {:04X}H)", status);
-                    }
-                }
-
-                // msg ID response, should be equal to sent msg ID
-                let got_msg_id: u16 = obj
-                    .element(tags::MESSAGE_ID_BEING_RESPONDED_TO)
-                    .whatever_context("Could not retrieve Message ID from response")?
-                    .to_int()
-                    .whatever_context("Message ID is not a valid integer")?;
-
-                if message_id != got_msg_id {
-                    whatever!("Message ID mismatch");
-                }
-            }
-            pdu => whatever!("Unexpected PDU {:?}", pdu),
-        }
-
-        // release association
-        let _ = association.release();
+        echo(association, verbose, message_id, &addr)?;
 
         return Ok(());
     }
-
-    let mut association = association_opt
+    let association = association_opt
         .establish_with(&addr)
         .whatever_context("Could not establish association with SCP")?;
 
+    echo(association, verbose, message_id, &addr)?;
+
+    Ok(())
+}
+
+fn echo<S>(
+    mut association: ClientAssociation<S>,
+    verbose: bool,
+    message_id: u16,
+    addr: &str,
+) -> Result<(), Whatever>
+where
+    S: CloseSocket + std::io::Read + std::io::Write,
+{
     let pc = association
         .presentation_contexts()
         .first()
