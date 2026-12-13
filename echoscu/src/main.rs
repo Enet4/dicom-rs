@@ -43,7 +43,6 @@ struct App {
     connect_timeout: Option<Duration>,
     #[command(flatten, next_help_heading = "Connection Options")]
     connection: ConnectionOptions,
-    // #[cfg(feature = "tls")]
     #[command(flatten, next_help_heading = "TLS Options")]
     tls: TlsOptions,
 }
