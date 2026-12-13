@@ -10,6 +10,10 @@ categories = ["command-line-utilities"]
 keywords = ["dicom"]
 readme = "README.md"
 
+[features]
+# support DICOM over TLS
+tls = ["dicom-app-common/tls", "dicom-ul/sync-tls"]
+
 [dependencies]
 clap = { version  = "4.0.18", features = ["derive"] }
 dicom-app-common = { version = "0.10.1", path = "../app-common", default-features = false }
