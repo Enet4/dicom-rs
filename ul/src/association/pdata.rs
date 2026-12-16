@@ -178,9 +178,13 @@ where
 {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let total_len = (self.max_pdu_length + PDU_HEADER_SIZE) as usize;
-        // strictly less: a buffer filled to the brim must be dispatched right away,
-        // otherwise the next call would have no room left and report 0 bytes written
-        if self.buffer.len() + buf.len() < total_len {
+        // if a previous write filled the buffer exactly, its PDU was not sent yet,
+        // because it could have been the last P-Data fragment PDU, sent by `finish_impl`;
+        // more data means it is not the last one, so send it now and handle `buf` below
+        if self.buffer.len() == total_len && !buf.is_empty() {
+            self.dispatch_pdu()?;
+        }
+        if self.buffer.len() + buf.len() <= total_len {
             // accumulate into buffer, do nothing
             self.buffer.extend(buf);
             Ok(buf.len())
@@ -537,8 +541,10 @@ pub mod non_blocking {
                 WriteState::Ready => {
                     // If we're in ready state, we can prepare another PDU
                     let total_len = (self.max_pdu_length + PDU_HEADER_SIZE) as usize;
-                    // strictly less, see `PDataWriter::write`
-                    if self.buffer.len() + buf.len() < total_len {
+                    // this may fill the buffer exactly; its PDU is then not sent yet,
+                    // because it could be the last P-Data fragment PDU, sent by `finish_impl`;
+                    // if more data comes, the `else` branch sends it first (`consumed == 0`)
+                    if self.buffer.len() + buf.len() <= total_len {
                         // Still have space in `self.buffer`, accumulate into buffer
                         self.buffer.extend(buf);
                         Poll::Ready(Ok(buf.len()))
@@ -579,6 +585,10 @@ pub mod non_blocking {
                                     if written == this.buffer.len() {
                                         // If we wrote the whole buffer, reset `self.buffer`
                                         this.buffer.truncate(PDU_PDV_HEADER_SIZE);
+                                        if consumed == 0 {
+                                            // buffer was already full, nothing taken from `buf` yet
+                                            return self.poll_write(cx, buf);
+                                        }
                                         return Poll::Ready(Ok(consumed));
                                     }
                                 }
@@ -621,6 +631,10 @@ pub mod non_blocking {
                                     // If we wrote the whole buffer, reset `self.buffer` and change state back to ready
                                     this.buffer.truncate(PDU_PDV_HEADER_SIZE);
                                     this.state = WriteState::Ready;
+                                    if consumed == 0 {
+                                        // buffer was already full, nothing taken from `buf` yet
+                                        return self.poll_write(cx, buf);
+                                    }
                                     return Poll::Ready(Ok(consumed));
                                 }
                             }
@@ -848,22 +862,8 @@ mod tests {
         (first, second)
     }
 
-    fn collect_pdata(mut cursor: &[u8]) -> Vec<u8> {
-        let mut all_data = Vec::new();
-        while !cursor.is_empty() {
-            match read_pdu(&mut cursor, MINIMUM_PDU_SIZE, true).unwrap() {
-                Some(Pdu::PData { data }) => {
-                    for value in data {
-                        all_data.extend(value.data);
-                    }
-                }
-                pdu => panic!("Expected PData, got {:?}", pdu),
-            }
-        }
-        all_data
-    }
-
-    /// A write that fills the PDU exactly must not make the next write report 0 bytes.
+    /// Exact fill, then more data: the held-back PDU is sent when more data arrives,
+    /// and the next write must not report 0 bytes.
     #[test]
     fn test_write_pdata_filling_pdu_exactly() {
         let (first, second) = exact_fill_data();
@@ -876,9 +876,26 @@ mod tests {
             writer.finish().unwrap();
         }
 
-        assert_eq!(collect_pdata(&buf), [first, second].concat());
+        assert_eq!(
+            read_all_pdata_values(&buf),
+            [
+                PDataValue {
+                    presentation_context_id: 1,
+                    value_type: PDataValueType::Data,
+                    is_last: false,
+                    data: first,
+                },
+                PDataValue {
+                    presentation_context_id: 1,
+                    value_type: PDataValueType::Data,
+                    is_last: true,
+                    data: second,
+                },
+            ]
+        );
     }
 
+    /// Async version of `test_write_pdata_filling_pdu_exactly`.
     #[cfg(feature = "async")]
     #[tokio::test(flavor = "multi_thread")]
     async fn test_async_write_pdata_filling_pdu_exactly() {
@@ -893,7 +910,106 @@ mod tests {
             writer.finish().await.unwrap();
         }
 
-        assert_eq!(collect_pdata(&buf), [first, second].concat());
+        assert_eq!(
+            read_all_pdata_values(&buf),
+            [
+                PDataValue {
+                    presentation_context_id: 1,
+                    value_type: PDataValueType::Data,
+                    is_last: false,
+                    data: first,
+                },
+                PDataValue {
+                    presentation_context_id: 1,
+                    value_type: PDataValueType::Data,
+                    is_last: true,
+                    data: second,
+                },
+            ]
+        );
+    }
+
+    /// Exact fill, then `finish`: the held-back PDU is sent by `finish_impl`
+    /// as the last P-Data fragment PDU, with no empty PDU after it.
+    #[test]
+    fn test_write_pdata_ending_on_pdu_boundary() {
+        let (first, _) = exact_fill_data();
+        let mut buf = Vec::new();
+        {
+            let mut writer = PDataWriter::new(&mut buf, 1, MINIMUM_PDU_SIZE);
+            writer.write_all(&first).unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(
+            read_all_pdata_values(&buf),
+            [PDataValue {
+                presentation_context_id: 1,
+                value_type: PDataValueType::Data,
+                is_last: true,
+                data: first,
+            }]
+        );
+    }
+
+    /// Async version of `test_write_pdata_ending_on_pdu_boundary`.
+    #[cfg(feature = "async")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_async_write_pdata_ending_on_pdu_boundary() {
+        let (first, _) = exact_fill_data();
+        let mut buf = Vec::new();
+        {
+            let mut writer =
+                crate::association::AsyncPDataWriter::new(&mut buf, 1, MINIMUM_PDU_SIZE);
+            writer.write_all(&first).await.unwrap();
+            writer.finish().await.unwrap();
+        }
+        assert_eq!(
+            read_all_pdata_values(&buf),
+            [PDataValue {
+                presentation_context_id: 1,
+                value_type: PDataValueType::Data,
+                is_last: true,
+                data: first,
+            }]
+        );
+    }
+
+    /// Exact fill, then more data, while the underlying stream only accepts
+    /// partial writes and returns `Pending` in between.
+    #[cfg(feature = "async")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_async_write_pdata_filling_pdu_exactly_partial_writes() {
+        let (first, second) = exact_fill_data();
+
+        let mut stream = ControlledStream {
+            inner: vec![],
+            control: VecDeque::from(vec![Some(100), None, Some(100), None]),
+        };
+        {
+            let mut writer =
+                crate::association::AsyncPDataWriter::new(&mut stream, 1, MINIMUM_PDU_SIZE);
+            writer.write_all(&first).await.unwrap();
+            writer.write_all(&second).await.unwrap();
+            writer.finish().await.unwrap();
+        }
+
+        assert_eq!(
+            read_all_pdata_values(&stream.inner),
+            [
+                PDataValue {
+                    presentation_context_id: 1,
+                    value_type: PDataValueType::Data,
+                    is_last: false,
+                    data: first,
+                },
+                PDataValue {
+                    presentation_context_id: 1,
+                    value_type: PDataValueType::Data,
+                    is_last: true,
+                    data: second,
+                },
+            ]
+        );
     }
 
     #[test]
