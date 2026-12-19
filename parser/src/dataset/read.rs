@@ -761,6 +761,12 @@ where
         })
     }
 
+    /// Obtain the current byte position in the DICOM stream.
+    #[inline]
+    pub fn position(&self) -> u64 {
+        self.parser.position()
+    }
+
     /// Check for a non-compliant length
     /// and handle it according to the current strategy.
     /// Returns `None` if the length cannot or should not be resolved.

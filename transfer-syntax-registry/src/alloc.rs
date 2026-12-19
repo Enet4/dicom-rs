@@ -2,12 +2,14 @@
 #![cfg(any(
     feature = "rle",
     feature = "jpeg",
-    feature = "jpegxl",
+    feature = "jxl",
+    feature = "jxl-oxide",
     feature = "openjp2",
     feature = "openjpeg-sys"
 ))]
 
-const DANGEROUS_CAPACITY: usize = 16_777_216;
+/// Allocation amount considered potentially dangerous
+const DANGEROUS_CAPACITY: usize = 67_108_864; // 64 MiB
 
 /// Simplified allocation error
 #[derive(Debug)]

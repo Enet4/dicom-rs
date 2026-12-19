@@ -68,9 +68,9 @@
 //! | High-Throughput JPEG 2000 with RPCL Options (Lossless Only) | Cargo feature `openjp2` or `openjpeg-sys` | x |
 //! | High-Throughput JPEG 2000     | Cargo feature `openjp2` or `openjpeg-sys` | x |
 //! | JPIP HTJ2K Referenced Deflate | Cargo feature `deflate` | ✓ |
-//! | JPEG XL Lossless              | Cargo feature `jxl-oxide` | ✓ (Cargo feature `zune-jpegxl`) |
-//! | JPEG XL Recompression         | Cargo feature `jxl-oxide` | x |
-//! | JPEG XL                       | Cargo feature `jxl-oxide` | ✓ (Cargo feature `zune-jpegxl`) |
+//! | JPEG XL Lossless              | Cargo feature `jxl` or `jxl-oxide` | ✓ (Cargo feature `zune-jpegxl`) |
+//! | JPEG XL Recompression         | Cargo feature `jxl` or `jxl-oxide` | x |
+//! | JPEG XL                       | Cargo feature `jxl` or `jxl-oxide` | ✓ (Cargo feature `zune-jpegxl`) |
 //! | RLE Lossless                  | Cargo feature `rle` | x |
 //! | Deflated Image Frame          | Cargo feature `deflate` | ✓ |
 //!
@@ -94,7 +94,8 @@
 //! - `openjp2` provides a binding to a computer-translated Rust port of OpenJPEG.
 //!   Due to the nature of this crate,
 //!   it might not work on all modern platforms.
-//! - `jxl-oxide` and `zune-jpegxl` offer JPEG XL decoding and encoding.
+//! - `jxl` and `jxl-oxide` offer JPEG XL decoding,
+//!   whereas `zune-jpegxl` offers lossless JPEG XL encoding.
 //!
 //! Transfer syntaxes which are not supported,
 //! either due to being unable to read the data set
