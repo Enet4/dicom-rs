@@ -17,6 +17,7 @@
 //!   via the [Rust port of OpenJPEG][OpenJPEG-rs],
 //!   which is maintained separately.
 //! - [`jpegxl`] contains JPEG XL support.
+//!   `jxl` enables decoding via [jxl],
 //!   `jxl-oxide` enables decoding via [jxl-oxide],
 //!   and `zune-jpegxl` adds lossless encoding via [zune-jpegxl].
 //!   Currently, the `jpegxl` feature enables both.
@@ -36,7 +37,7 @@ pub mod jpeg;
 pub mod jpeg2k;
 #[cfg(feature = "charls")]
 pub mod jpegls;
-#[cfg(any(feature = "jxl-oxide", feature = "zune-jpegxl"))]
+#[cfg(any(feature = "jxl", feature = "jxl-oxide", feature = "zune-jpegxl"))]
 pub mod jpegxl;
 #[cfg(feature = "rle")]
 pub mod rle_lossless;
@@ -65,5 +66,5 @@ pub mod jpegls {}
 
 /// **Note:** This module is a stub.
 /// Enable the features `jxl-oxide` or `zune-jpegxl` to use this module.
-#[cfg(not(any(feature = "jxl-oxide", feature = "zune-jpegxl")))]
+#[cfg(not(any(feature = "jxl", feature = "jxl-oxide", feature = "zune-jpegxl")))]
 pub mod jpegxl {}

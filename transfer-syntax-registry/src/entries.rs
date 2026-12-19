@@ -27,7 +27,13 @@ use dicom_encoding::transfer_syntax::{AdapterFreeTransferSyntax as Ts, Codec};
 
 use dicom_encoding::transfer_syntax::{NeverAdapter, TransferSyntax};
 
-#[cfg(any(feature = "rle", feature = "openjp2", feature = "openjpeg-sys"))]
+#[cfg(any(
+    feature = "rle",
+    feature = "openjp2",
+    feature = "openjpeg-sys",
+    feature = "jxl",
+    feature = "jxl-oxide"
+))]
 use dicom_encoding::NeverPixelAdapter;
 
 #[cfg(feature = "deflate")]
@@ -38,8 +44,10 @@ use crate::adapters::jpeg::JpegAdapter;
 use crate::adapters::jpeg2k::Jpeg2000Adapter;
 #[cfg(feature = "charls")]
 use crate::adapters::jpegls::{JpegLsAdapter, JpegLsLosslessWriter};
-#[cfg(feature = "jpegxl")]
-use crate::adapters::jpegxl::{JpegXlAdapter, JpegXlLosslessEncoder};
+#[cfg(any(feature = "jxl", feature = "jxl-oxide", feature = "zune-jpegxl"))]
+use crate::adapters::jpegxl::JpegXlAdapter;
+#[cfg(feature = "zune-jpegxl")]
+use crate::adapters::jpegxl::JpegXlLosslessEncoder;
 #[cfg(feature = "rle")]
 use crate::adapters::rle_lossless::RleLosslessAdapter;
 #[cfg(feature = "deflate")]
@@ -399,46 +407,75 @@ pub const JPEG_LS_LOSSY_IMAGE_COMPRESSION: JpegLSTs<JpegLsAdapter> = TransferSyn
 
 // --- JPEG XL support ---
 
-/// An alias for a transfer syntax specifier with [`JpegXLAdapter`]
-#[cfg(feature = "jpegxl")]
-type JpegXlTs<R = JpegXlAdapter, W = JpegXlAdapter> = TransferSyntax<NeverAdapter, R, W>;
+/// An alias for a transfer syntax specifier with [`JpegXlAdapter`]
+#[cfg(any(feature = "jxl", feature = "jxl-oxide", feature = "zune-jpegxl"))]
+type JpegXlTs<R, W> = TransferSyntax<NeverAdapter, R, W>;
 
 /// **Implemented:** JPEG XL Lossless
-#[cfg(feature = "jpegxl")]
+#[cfg(all(any(feature = "jxl", feature = "jxl-oxide"), feature = "zune-jpegxl"))]
 pub const JPEG_XL_LOSSLESS: JpegXlTs<JpegXlAdapter, JpegXlLosslessEncoder> =
     TransferSyntax::new_ele(
         "1.2.840.10008.1.2.4.110",
         "JPEG XL Lossless",
-        Codec::EncapsulatedPixelData(Some(JpegXlAdapter), Some(JpegXlLosslessEncoder)),
+        Codec::EncapsulatedPixelData(
+            #[cfg(any(feature = "jxl", feature = "jxl-oxide"))]
+            Some(JpegXlAdapter),
+            #[cfg(not(any(feature = "jxl", feature = "jxl-oxide")))]
+            None,
+            #[cfg(feature = "zune-jpegxl")]
+            Some(JpegXlLosslessEncoder),
+            #[cfg(not(feature = "zune-jpegxl"))]
+            None,
+        ),
     );
 
-/// **Stub descriptor:** JPEG XL Lossless
-#[cfg(not(feature = "jpegxl"))]
-pub const JPEG_XL_LOSSLESS: Ts = create_ts_stub("1.2.840.10008.1.2.4.110", "JPEG XL Lossless");
-
-/// **Decoder Implementation:** JPEG XL Recompression
-#[cfg(feature = "jpegxl")]
-pub const JPEG_XL_RECOMPRESSION: JpegXlTs = TransferSyntax::new_ele(
-    "1.2.840.10008.1.2.4.111",
-    "JPEG XL Recompression",
+/// **Implemented (decoder only):** JPEG XL Lossless
+#[cfg(all(
+    any(feature = "jxl", feature = "jxl-oxide"),
+    not(feature = "zune-jpegxl")
+))]
+pub const JPEG_XL_LOSSLESS: JpegXlTs<JpegXlAdapter, NeverPixelAdapter> = TransferSyntax::new_ele(
+    "1.2.840.10008.1.2.4.110",
+    "JPEG XL Lossless",
     Codec::EncapsulatedPixelData(Some(JpegXlAdapter), None),
 );
 
+/// **Stub descriptor:** JPEG XL Lossless
+#[cfg(not(any(feature = "jxl", feature = "jxl-oxide", feature = "zune-jpegxl")))]
+pub const JPEG_XL_LOSSLESS: Ts = create_ts_stub("1.2.840.10008.1.2.4.110", "JPEG XL Lossless");
+
+/// **Decoder Implementation:** JPEG XL Recompression
+#[cfg(any(feature = "jxl", feature = "jxl-oxide"))]
+pub const JPEG_XL_RECOMPRESSION: JpegXlTs<JpegXlAdapter, NeverPixelAdapter> =
+    TransferSyntax::new_ele(
+        "1.2.840.10008.1.2.4.111",
+        "JPEG XL Recompression",
+        Codec::EncapsulatedPixelData(Some(JpegXlAdapter), None),
+    );
+
 /// **Stub descriptor:** JPEG XL Recompression
-#[cfg(not(feature = "jpegxl"))]
+#[cfg(not(any(feature = "jxl", feature = "jxl-oxide")))]
 pub const JPEG_XL_RECOMPRESSION: Ts =
     create_ts_stub("1.2.840.10008.1.2.4.111", "JPEG XL Recompression");
 
 /// **Implemented:** JPEG XL
-#[cfg(feature = "jpegxl")]
-pub const JPEG_XL: JpegXlTs = TransferSyntax::new_ele(
+#[cfg(all(any(feature = "jxl", feature = "jxl-oxide"), feature = "zune-jpegxl"))]
+pub const JPEG_XL: JpegXlTs<JpegXlAdapter, JpegXlAdapter> = TransferSyntax::new_ele(
     "1.2.840.10008.1.2.4.112",
     "JPEG XL",
     Codec::EncapsulatedPixelData(Some(JpegXlAdapter), Some(JpegXlAdapter)),
 );
 
+/// **Implemented (decoder only):** JPEG XL
+#[cfg(all(any(feature = "jxl", feature = "jxl-oxide"), not(feature = "zune-jpegxl")))]
+pub const JPEG_XL: JpegXlTs<JpegXlAdapter, NeverPixelAdapter> = TransferSyntax::new_ele(
+    "1.2.840.10008.1.2.4.112",
+    "JPEG XL",
+    Codec::EncapsulatedPixelData(Some(JpegXlAdapter), None),
+);
+
 /// **Stub descriptor:** JPEG XL
-#[cfg(not(feature = "jpegxl"))]
+#[cfg(not(any(feature = "jxl", feature = "jxl-oxide", feature = "zune-jpegxl")))]
 pub const JPEG_XL: Ts = create_ts_stub("1.2.840.10008.1.2.4.112", "JPEG XL");
 
 /// **Stub descriptor:** JPEG-LS Lossy (Near-Lossless) Image Compression

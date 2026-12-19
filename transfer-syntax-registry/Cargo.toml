@@ -25,13 +25,14 @@ native_windows = ["jpeg", "rle"]
 # native JPEG support
 jpeg = ["jpeg-decoder", "jpeg-encoder"]
 
-
+# native JPEG XL decoding via jxl-rs. overrides jxl-oxide
+jxl = ["dep:jxl"]
 # native JPEG XL decoding via jxl-oxide
 jxl-oxide = ["dep:jxl-oxide"]
 # native JPEG XL encoding via zune-jpegxl
 zune-jpegxl = ["dep:zune-jpegxl", "dep:zune-core"]
-
-jpegxl = ["jxl-oxide", "zune-jpegxl"]
+# JPEG XL decoding via jxl-rs and encoding via zune-jpegxl
+jpegxl = ["jxl", "zune-jpegxl"]
 
 # JPEG 2000 support via the OpenJPEG Rust port,
 # works on Linux and a few other platforms
@@ -66,9 +67,14 @@ dicom-encoding = { path = "../encoding", version = "0.10.1" }
 lazy_static = "1.2.0"
 byteordered = "0.6"
 tracing = "0.1.34"
+safe-transmute = "0.11.3"
 
 [dependencies.flate2]
 version = "1.0.28"
+optional = true
+
+[dependencies.jxl]
+version = "0.8"
 optional = true
 
 [dependencies.jpeg2k]

@@ -1,16 +1,16 @@
 //! Support for JPEG XL image decoding and encoding.
 
-use dicom_core::Tag;
+#[cfg(feature = "zune-jpegxl")]
 use dicom_core::ops::{AttributeAction, AttributeOp};
 use dicom_encoding::adapters::PixelDataObject;
-#[cfg(feature = "jxl-oxide")]
+#[cfg(any(feature = "jxl-oxide", feature = "jxl"))]
 use dicom_encoding::adapters::{DecodeResult, PixelDataReader, decode_error};
 #[cfg(feature = "zune-jpegxl")]
 use dicom_encoding::adapters::{PixelDataWriter, encode_error};
 
 use dicom_encoding::snafu::prelude::*;
-#[cfg(feature = "jxl-oxide")]
-use jxl_oxide::JxlImage;
+#[cfg(feature = "jxl")]
+use jxl::api::{JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer};
 #[cfg(feature = "zune-jpegxl")]
 use zune_core::{bit_depth::BitDepth, colorspace::ColorSpace, options::EncoderOptions};
 
@@ -23,7 +23,7 @@ pub struct JpegXlAdapter;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct JpegXlLosslessEncoder;
 
-#[cfg(feature = "jxl-oxide")]
+#[cfg(all(feature = "jxl-oxide", not(feature = "jxl")))]
 impl PixelDataReader for JpegXlAdapter {
     /// Decode a single frame in JPEG XL from a DICOM object.
     fn decode_frame(
@@ -32,6 +32,8 @@ impl PixelDataReader for JpegXlAdapter {
         frame: u32,
         dst: &mut Vec<u8>,
     ) -> DecodeResult<()> {
+        use jxl_oxide::JxlImage;
+
         let cols = src
             .cols()
             .context(decode_error::MissingAttributeSnafu { name: "Columns" })?;
@@ -156,6 +158,272 @@ impl PixelDataReader for JpegXlAdapter {
     }
 }
 
+#[cfg(feature = "jxl")]
+impl PixelDataReader for JpegXlAdapter {
+    /// Decode a single frame in JPEG XL from a DICOM object.
+    fn decode_frame(
+        &self,
+        src: &dyn PixelDataObject,
+        frame: u32,
+        dst: &mut Vec<u8>,
+    ) -> DecodeResult<()> {
+        use jxl::api::Event;
+
+        let cols = src
+            .cols()
+            .context(decode_error::MissingAttributeSnafu { name: "Columns" })?;
+        let rows = src
+            .rows()
+            .context(decode_error::MissingAttributeSnafu { name: "Rows" })?;
+        let samples_per_pixel =
+            src.samples_per_pixel()
+                .context(decode_error::MissingAttributeSnafu {
+                    name: "SamplesPerPixel",
+                })?;
+        let bits_allocated = src
+            .bits_allocated()
+            .context(decode_error::MissingAttributeSnafu {
+                name: "BitsAllocated",
+            })?;
+        let bits_stored = src
+            .bits_stored()
+            .context(decode_error::MissingAttributeSnafu { name: "BitsStored" })?;
+
+        ensure_whatever!(
+            bits_allocated == 8 || bits_allocated == 16,
+            "BitsAllocated other than 8 or 16 is not supported"
+        );
+
+        let nr_frames = src.number_of_frames().unwrap_or(1) as usize;
+
+        ensure!(
+            nr_frames > frame as usize,
+            decode_error::FrameRangeOutOfBoundsSnafu
+        );
+
+        let bytes_per_sample = bits_allocated / 8;
+
+        // `stride` it the total number of bytes for each sample plane
+        let stride: usize = bytes_per_sample as usize * cols as usize * rows as usize;
+
+        let raw = src
+            .raw_pixel_data()
+            .whatever_context("Expected to have raw pixel data available")?;
+
+        ensure_whatever!(
+            raw.fragments.len() == nr_frames,
+            "Unexpected number of fragments"
+        );
+        let frame_data =
+            // assuming 1:1 frame-to-fragment mapping
+            raw.fragments
+                .get(frame as usize)
+                .with_whatever_context(|| {
+                    format!("Missing fragment #{frame} for the frame requested")
+                })?;
+
+        // extend output vector
+        guarded_reserve(dst, samples_per_pixel as usize * stride, frame_data.len())?;
+
+        let mut decoder_options = JxlDecoderOptions::default();
+        decoder_options.high_precision = true;
+        let mut decoder = JxlDecoder::new(decoder_options);
+
+        let color_type = match samples_per_pixel {
+            1 => JxlColorType::Grayscale,
+            3 => JxlColorType::Rgb,
+            _ => whatever!("Unsupported samples per pixel: {samples_per_pixel}"),
+        };
+
+        let mut input = &**frame_data;
+        let event = decoder
+            .process(&mut input, None, None)
+            .whatever_context("failed to read JPEG XL data")?;
+        // first process call should always provide basic image info
+        dicom_encoding::snafu::ensure_whatever!(
+            event == Event::BasicInfo,
+            "unexpected JXL decoder state"
+        );
+
+        let check_decoder_event = |ev: Event| -> DecodeResult<Event> {
+            match ev {
+                Event::BasicInfo => {
+                    whatever!("Unexpected JXL decoder state {ev:?}")
+                }
+                Event::FrameHeader => {
+                    // OK, should process again to obtain a frame
+                    Ok(ev)
+                }
+                Event::NeedMoreInput { size_hint } => {
+                    whatever!("Incomplete JXL bitstream (expected {size_hint} more bytes")
+                }
+                Event::FrameComplete {
+                    has_more_frames: true,
+                } => {
+                    // ok, but this is weird
+                    tracing::warn!(
+                        "Found multi-frame JPEG XL bitstream, which is not expected by DICOM"
+                    );
+                    Ok(ev)
+                }
+                Event::FrameComplete {
+                    has_more_frames: false,
+                }
+                | Event::Complete => {
+                    // OK
+                    Ok(ev)
+                }
+            }
+        };
+
+        // write and convert samples to the destination buffer depending on bit depth
+        match bits_allocated {
+            1 | 8 => {
+                decoder
+                    .set_pixel_format(jxl::api::JxlPixelFormat {
+                        color_type,
+                        color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
+                        extra_channel_format: Vec::new(),
+                    })
+                    .whatever_context("Could not set intended pixel format for output")?;
+
+                let Some(info) = decoder.basic_info() else {
+                    whatever!("Missing JPEG XL bitstream basic info")
+                };
+                let (width, height) = info.size;
+
+                let samples_per_row = samples_per_pixel as usize * width;
+                let samples_per_frame = samples_per_row * height;
+
+                let offset = dst.len();
+                guarded_resize(dst, samples_per_frame, frame_data.len())?;
+
+                let out_buf = JxlOutputBuffer::new(&mut dst[offset..], height, samples_per_row);
+                let mut out_bufs = [out_buf];
+
+                // write directly to dst as u8 samples
+                let mut event = Event::BasicInfo;
+                while event != Event::Complete {
+                    event = decoder
+                        .process(&mut input, Some(&mut out_bufs), None)
+                        .whatever_context("Could not process JXL bitstream")?;
+                    event = check_decoder_event(event)?;
+                }
+            }
+            16 => {
+                decoder
+                    .set_pixel_format(jxl::api::JxlPixelFormat {
+                        color_type,
+                        color_data_format: Some(JxlDataFormat::U16 {
+                            endianness: jxl::api::Endianness::LittleEndian,
+                            bit_depth: bits_stored as u8,
+                        }),
+                        extra_channel_format: Vec::new(),
+                    })
+                    .whatever_context("Could not set intended pixel format for output")?;
+
+                let Some(info) = decoder.basic_info() else {
+                    whatever!("Missing JPEG XL bitstream basic info")
+                };
+                let (width, height) = info.size;
+
+                let samples_per_row = samples_per_pixel as usize * width;
+                let samples_per_frame = samples_per_row * height;
+
+                let offset = dst.len();
+                guarded_resize(dst, samples_per_frame * 2, frame_data.len())?;
+
+                // check alignment, use separate buffer if not aligned
+                let out_buf = &mut dst[offset..];
+                if out_buf.as_ptr().is_aligned() {
+                    let out_buf = JxlOutputBuffer::new(out_buf, height, samples_per_row * 2);
+                    let mut out_bufs = [out_buf];
+
+                    // write directly to dst as u8 samples
+                    let mut event = Event::BasicInfo;
+                    while event != Event::Complete {
+                        event = dbg!(
+                            decoder
+                                .process(&mut input, Some(&mut out_bufs), None)
+                                .whatever_context("Could not process JXL bitstream")?
+                        );
+                        event = dbg!(check_decoder_event(event)?);
+                    }
+                } else {
+                    // reallocate
+                    let mut new_buf = vec![0; out_buf.len() / 2];
+                    for (v, chunk) in new_buf.iter_mut().zip(out_buf.chunks(2)) {
+                        *v = chunk[0] as u16 + ((chunk[1] as u16) << 8);
+                    }
+                    let out_buf = JxlOutputBuffer::new(
+                        safe_transmute::transmute_to_bytes_mut(&mut new_buf),
+                        height,
+                        samples_per_row * 2,
+                    );
+                    let mut out_bufs = [out_buf];
+
+                    // write directly to dst as u8 samples
+                    let mut event = Event::BasicInfo;
+                    while event != Event::Complete {
+                        event = dbg!(
+                            decoder
+                                .process(&mut input, Some(&mut out_bufs), None)
+                                .whatever_context("Could not process JXL bitstream")?
+                        );
+                        event = dbg!(check_decoder_event(event)?);
+                    }
+                }
+            }
+            24 => {
+                // write samples in f32
+                decoder
+                    .set_pixel_format(jxl::api::JxlPixelFormat {
+                        color_type,
+                        color_data_format: Some(JxlDataFormat::F32 {
+                            endianness: jxl::api::Endianness::LittleEndian,
+                        }),
+                        extra_channel_format: Vec::new(),
+                    })
+                    .whatever_context("Could not set intended pixel format for output")?;
+
+                // write all f32 samples to a buffer
+                let Some(info) = decoder.basic_info() else {
+                    whatever!("Missing JPEG XL bitstream basic info")
+                };
+                let (width, height) = info.size;
+
+                let samples_per_row = samples_per_pixel as usize * width;
+                let mut buffer = vec![0_f32; samples_per_pixel as usize * width * height];
+
+                {
+                    let u8_buffer =
+                        safe_transmute::to_bytes::transmute_to_bytes_mut(&mut buffer);
+
+                    let out_buf = JxlOutputBuffer::new(u8_buffer, height, samples_per_row * 4);
+                    let mut out_bufs = [out_buf];
+
+                    let mut event = Event::BasicInfo;
+                    while event != Event::Complete {
+                        event = decoder
+                            .process(&mut input, Some(&mut out_bufs), None)
+                            .whatever_context("Could not process JXL bitstream")?;
+                        event = check_decoder_event(event)?;
+                    }
+                }
+
+                // then convert them to 24-bit integers
+                for &sample in &buffer {
+                    let bytes = &((sample * 16777215.) as u32).to_le_bytes();
+                    dst.extend_from_slice(&bytes[..3]);
+                }
+            }
+            _ => unreachable!(),
+        }
+
+        Ok(())
+    }
+}
+
 #[cfg(feature = "zune-jpegxl")]
 impl PixelDataWriter for JpegXlAdapter {
     fn encode_frame(
@@ -242,10 +510,13 @@ impl PixelDataWriter for JpegXlAdapter {
             let compression_ratio = format!("{compression_ratio:.6}");
             vec![
                 // lossy image compression
-                AttributeOp::new(Tag(0x0028, 0x2110), AttributeAction::SetStr("01".into())),
+                AttributeOp::new(
+                    dicom_core::Tag(0x0028, 0x2110),
+                    AttributeAction::SetStr("01".into()),
+                ),
                 // lossy image compression ratio
                 AttributeOp::new(
-                    Tag(0x0028, 0x2112),
+                    dicom_core::Tag(0x0028, 0x2112),
                     AttributeAction::PushStr(compression_ratio.into()),
                 ),
             ]
@@ -261,7 +532,7 @@ impl PixelDataWriter for JpegXlAdapter {
                 && pmi != Some("PALETTE COLOR")
             {
                 changes.push(AttributeOp::new(
-                    Tag(0x0028, 0x0004),
+                    dicom_core::Tag(0x0028, 0x0004),
                     AttributeAction::SetStr("MONOCHROME2".into()),
                 ));
             }
@@ -270,7 +541,7 @@ impl PixelDataWriter for JpegXlAdapter {
             // if it was not already set to RGB
             if pmi != Some("RGB") {
                 changes.push(AttributeOp::new(
-                    Tag(0x0028, 0x0004),
+                    dicom_core::Tag(0x0028, 0x0004),
                     AttributeAction::SetStr("RGB".into()),
                 ));
             }
@@ -309,7 +580,10 @@ impl PixelDataWriter for JpegXlLosslessEncoder {
     }
 }
 
-const COMPRESSION_RATIO_THRESHOLD: u32 = 64;
+/// The compression ratio (1:N) considered "too good" to be a legitimate payload
+///
+/// For JPEG XL this number needs to be high.
+const COMPRESSION_RATIO_THRESHOLD: u32 = 400;
 
 fn guarded_reserve(
     out: &mut Vec<u8>,
