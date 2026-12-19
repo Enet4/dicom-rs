@@ -202,6 +202,7 @@ pub(crate) fn get_scu_options<'a>(
     saml_assertion: Option<String>,
     jwt: Option<String>,
     presentation_contexts: &'a HashSet<(String, String)>,
+    #[cfg(feature = "tls")] addr: &str,
     #[cfg(feature = "tls")] tls_options: Option<rustls::ClientConfig>,
 ) -> ClientAssociationOptions<'a> {
     let mut scu_init = ClientAssociationOptions::new()
@@ -211,7 +212,12 @@ pub(crate) fn get_scu_options<'a>(
     #[cfg(feature = "tls")]
     {
         if let Some(tls_options) = tls_options {
-            scu_init = scu_init.server_name("localhost").tls_config(tls_options);
+            // infer server name from address
+            let addr: dicom_ul::AeAddr<String> =
+                addr.parse().expect("infallible conversion of AE address");
+            // without socket port
+            let server_name = addr.socket_addr().split(':').next().unwrap();
+            scu_init = scu_init.server_name(server_name).tls_config(tls_options);
         }
     }
 
@@ -422,6 +428,8 @@ fn run(app: App) -> Result<(), Error> {
         jwt,
         &presentation_contexts,
         #[cfg(feature = "tls")]
+        &addr,
+        #[cfg(feature = "tls")]
         config,
     );
     if let Some(timeout) = connection.read_timeout {
@@ -579,6 +587,8 @@ async fn run_async() -> Result<(), Error> {
                 saml_assertion,
                 jwt,
                 &pc,
+                #[cfg(feature = "tls")]
+                &addr,
                 #[cfg(feature = "tls")]
                 tls_config_clone,
             );

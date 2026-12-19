@@ -104,6 +104,8 @@ where
     debug!(
         read_bytes = read,
         write_bytes = wrote,
+        protocol_version = conn.protocol_version().and_then(|v| v.as_str()),
+        negotiated_cipher_suite = conn.negotiated_cipher_suite().map(|v| format!("{:?}", v)),
         "Client handshake completed"
     );
     Ok(rustls::StreamOwned::new(conn, socket))
